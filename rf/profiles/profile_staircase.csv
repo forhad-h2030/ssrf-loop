@@ -1,0 +1,6 @@
+freq_mhz,power_dbm
+# 4 bins 90 kHz apart, steps of 3 to 6 dB, not mirror-symmetric, no bin at 32.68 MHz (a gap)
+32.50,0
+32.59,-6
+32.77,-12
+32.86,-3

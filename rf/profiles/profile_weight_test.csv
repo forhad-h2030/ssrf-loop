@@ -1,0 +1,7 @@
+freq_mhz,power_mw,time_weight
+# test: 5 bins 20 kHz apart, the middle one held twice as long, the edges half
+32.64,0.05,0.5
+32.66,0.08,1
+32.68,0.126,2
+32.70,0.08,1
+32.72,0.05,0.5

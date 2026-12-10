@@ -1,0 +1,4 @@
+freq_mhz,power_mw
+# jump test: two bins at the ends of the target shape (110 kHz apart, the jump the target makes at every wrap), equal power
+32.6476,0.1259
+32.7583,0.1259

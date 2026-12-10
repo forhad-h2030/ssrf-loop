@@ -1,0 +1,10 @@
+# lab data and run logs (each computer keeps its own, including today's FM offset)
+data/
+# notes, slides and plots
+docs/
+# this lab's addresses (see lab_settings_example.py)
+lab_settings.py
+__pycache__/
+*.pyc
+*.part
+.DS_Store
