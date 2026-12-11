@@ -50,6 +50,7 @@ SURFACE, INK, INK_2 = "#fcfcfb", "#0b0b0b", "#52514e"
 ON_COLOR, WARN_COLOR = "#1a8f5a", "#9a6700"
 HOLD_LEVEL_DBM = -9.0  # the offset check: no pad needed in front of the tinySA
 SERVER_SCRIPT = Path(__file__).resolve().with_name("tcp_run_power_profile.py")
+MODEL_FILE = Path(__file__).resolve().parent.parent / "model" / "power_model.pth"  # copied here by hand, not in git
 SERVER_DBM = 1.0  # the trigger server's level by default: the MXG sits there and no bin goes above it
 PLAYED_LINE = re.compile(r"^(\S+) TRIG from \S+: PLAYED event (\S+): .*?run (\S+?),.*?"
                          r"(RF switched on|updated in place|reloaded), RF on it ([\d.]+) ms")
@@ -285,6 +286,10 @@ class MainWindow(QMainWindow):
                                "tinySA protected by its pad")
         self.expert.toggled.connect(self.toggle_expert)
         self.server_level = SERVER_DBM  # the level the running server was started with
+        self.use_model = QCheckBox("model")
+        self.use_model.setToolTip(f"the server predicts each event with {MODEL_FILE} (LabVIEW sends TRIG,<event> to "
+                                  "this computer); off: it plays the profiles the NMR client sends")
+        self.use_model.setEnabled(MODEL_FILE.is_file())
         self.server_btn.toggled.connect(self.toggle_server)
         self.server = None  # the trigger server's QProcess while it runs
         self.save_defaults_btn = QPushButton("Save as default")
@@ -307,7 +312,7 @@ class MainWindow(QMainWindow):
                      labelled("pass", self.pass_us), labelled(self.reverse, self.keep_average),
                      labelled("run", self.seconds), labelled("FM offset", self.offset, self.offset_from),
                      labelled(self.hold_btn, "line at", self.measured, self.save_offset_btn),
-                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled("level", self.server_dbm, self.expert, self.server_btn),
+                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled("level", self.server_dbm, self.expert, self.use_model, self.server_btn),
                      labelled(self.save_defaults_btn, self.reset_defaults_btn)):
             bar.addWidget(unit)
 
@@ -662,8 +667,10 @@ class MainWindow(QMainWindow):
                 "--fixed-cw", f"{self.server_level:g}", "--stop-on-stdin-close"]
         if self.server_level > SAFE_MAX_DBM:
             args.append("--expert")
-        self.server_dbm.setEnabled(False)
-        self.expert.setEnabled(False)
+        if self.use_model.isChecked() and MODEL_FILE.is_file():
+            args += ["--model", str(MODEL_FILE)]
+        for w in (self.server_dbm, self.expert, self.use_model):
+            w.setEnabled(False)
         if "--server-dry-run" in sys.argv:  # tests without the hardware
             args.append("--dry-run")
         proc = QProcess(self)
@@ -781,6 +788,7 @@ class MainWindow(QMainWindow):
         self.server_btn.setStyleSheet("")
         self.server_dbm.setEnabled(True)
         self.expert.setEnabled(True)
+        self.use_model.setEnabled(MODEL_FILE.is_file())  # it may have been copied in meanwhile
         self.rf_label.setText("RF off")
         self.rf_label.setStyleSheet(f"color: {INK_2}; font-size: 12pt; font-weight: 600;")
         self.log.appendPlainText(f"--- {time.strftime('%H:%M:%S')} trigger server stopped (exit code {code})")

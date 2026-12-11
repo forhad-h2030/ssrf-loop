@@ -128,7 +128,7 @@ class App:
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 21)
         try:
-            self.udp.bind(("127.0.0.1", GUI_PORT))
+            self.udp.bind(("", GUI_PORT))  # from the client here, or from the RF server (--model)
         except OSError:
             self.status.config(text=f"port {GUI_PORT} is in use: is another nmr_gui.py open?")
         self.udp.setblocking(False)

@@ -8,3 +8,5 @@ __pycache__/
 *.pyc
 *.part
 .DS_Store
+# trained models: copied to the lab computers by hand
+*.pth
