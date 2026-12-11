@@ -7,6 +7,7 @@
     python nmr_send_power_profile.py --stop | --status | --show       # RF off | what is playing | print a profile
 
 --on-event: SendRFTrigger.vi sends TRIG to 127.0.0.1:11112; each completed event gets a profile from make_profile().
+  If TRIG comes with the event's numbers (TRIG,<27 header numbers>,<points>), the file is not read.
 --triggered: the next profile is armed on the RF computer; LabVIEW's TRIG plays it, then the next one is armed.
 --watch: the folder the NMR program writes its QCV*.csv files to (the newest one is followed).
 Times per event go to data/ (plot: nmr_timing_monitor.py). Ctrl+C: RF off.
@@ -272,6 +273,19 @@ class EventReader:
             return {"file": path.name, "number": int(n[7]), "time_s": n[2] * 1e5 + n[3] - LABVIEW_EPOCH_S,
                     "header": n[:HEADER_NUMBERS], "points": n[HEADER_NUMBERS:]}
         return None
+
+
+def event_from_numbers(body):
+    """An event sent with the trigger (TRIG,<header numbers>,<points>), as EventReader returns it; None if the numbers
+    are not one whole event."""
+    try:
+        n = [float(x) for x in body.split(b",") if x.strip()]
+    except ValueError:
+        return None
+    if len(n) <= HEADER_NUMBERS or len(n) != HEADER_NUMBERS + int(n[6]):
+        return None
+    return {"file": "TCP", "number": int(n[7]), "time_s": n[2] * 1e5 + n[3] - LABVIEW_EPOCH_S,
+            "header": n[:HEADER_NUMBERS], "points": n[HEADER_NUMBERS:]}
 
 
 def wait_answer(soc):
@@ -555,8 +569,8 @@ def on_event_mode(a, rng):
                     soc.settimeout(0.5)
                     line = b""
                     try:  # TCP may split the message: read up to the end of the line (or until LabVIEW closes)
-                        while b"\n" not in line and len(line) < 256:
-                            data = soc.recv(256)
+                        while b"\n" not in line and len(line) < 1_000_000:
+                            data = soc.recv(65536)
                             if not data:
                                 break
                             line += data
@@ -568,13 +582,24 @@ def on_event_mode(a, rng):
                     print(f"not a trigger: {line[:40]!r}")
                     continue
                 t = time.time()
-                events, t_end, tries = reader.poll(find=False), t_trig + 0.05, 1  # the file it follows: no folder listing
-                cost = dict(reader.cost)
-                while not events and time.perf_counter() < t_end:  # nothing new: a newer file, or a lagging one
-                    time.sleep(0.001)
-                    events, tries = reader.poll(find=True), tries + 1
-                    for k in cost:
-                        cost[k] += reader.cost.get(k, 0.0)
+                body = line.strip()[4:].lstrip(b",")  # "TRIG,<numbers>": LabVIEW sent the event with the trigger
+                ev_tcp = None
+                if body:
+                    t0 = time.perf_counter()
+                    ev_tcp = event_from_numbers(body)
+                    cost, tries = {"find": 0.0, "io": 0.0, "parse": (time.perf_counter() - t0) * 1e3}, 0
+                    if ev_tcp is None:
+                        print("the numbers with TRIG are not one whole event: reading the file instead")
+                if ev_tcp is not None:
+                    events = [ev_tcp]
+                else:  # TRIG alone: the event is read from the file
+                    events, t_end, tries = reader.poll(find=False), t_trig + 0.05, 1  # the file it follows: no listing
+                    cost = dict(reader.cost)
+                    while not events and time.perf_counter() < t_end:  # nothing new: a newer file, or a lagging one
+                        time.sleep(0.001)
+                        events, tries = reader.poll(find=True), tries + 1
+                        for k in cost:
+                            cost[k] += reader.cost.get(k, 0.0)
                 t_read = time.perf_counter()
                 if not events:
                     print(f"{clock(t)} TRIG but no new event in the file: nothing sent")
