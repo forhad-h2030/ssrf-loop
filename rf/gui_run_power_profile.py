@@ -15,11 +15,19 @@ Reset goes back to the built-in values.
 Same modules as run_power_profile.py (rf_profile, rf_calibration, mxg_driver, run_log); every run is logged.
 Trigger server (button): starts tcp_run_power_profile.py --absolute --max-dbm L --fixed-cw L (L: "level", 1 dBm by
 default; above 3 dBm only after ticking Expert, which asks first: the tinySA needs its pad) as its own program, so
+LabVIEW's events (TRIG,<event>) become profiles here, by "events ->": the model (model/power_model.pth, copied here by
+hand), random, single frequency or sinusoidal, all up to the level; Apply mode changes it from the next event. The
+window shows four panels, each with its own "show" box: the profile played, the last NMR event, the timing of each step
+per event and the time between events (mean and spread over groups of events), and the tinySA. With the NMR event and
+timing both hidden the server sends no results: it only plays. The tinySA panel starts tools/tinysa_sweeps.py, a program
+of its own at low priority (the server runs above normal), and hiding the panel stops it. As before,
 the NMR computer's ARM and LabVIEW's TRIG drive the RF exactly as when it runs in a terminal (same speed: this window
 only reads what it prints). Meanwhile Start, Hold and Apply are off (one program drives the MXG), and the plot and table
 show the last profile a trigger played, updated once a second. Press it again: RF off, server stopped.
 """
+import json
 import queue
+from collections import deque
 import re
 import sys
 import threading
@@ -31,31 +39,47 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QPoint, QProcess, QRect, QSettings, QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont
+from PyQt6.QtNetwork import QHostAddress, QUdpSocket
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLayout,
-    QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
+    QGridLayout, QGroupBox, QMainWindow, QMessageBox, QPlainTextEdit, QSpinBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
     QWidget,
 )
 
 from mxg_driver import MxgDriver
 from rf_calibration import load_calibration, save_offset
 from rf_profile import PROFILES_DIR, BinTiming, DriveError, build_waveforms, profile_to_drive, read_profile
-from run_log import hold_fields, log_event, new_run_id, run_fields
+from run_log import DATA_DIR as RUN_DATA_DIR, hold_fields, log_event, new_run_id, run_fields
+from profile_modes import CENTER_MHZ, HALF_SPAN_KHZ, NAMES as MODE_NAMES
+from tcp_run_power_profile import MONITOR_PORT  # noqa: E402
+
+SWEEP_SCRIPT = Path(__file__).resolve().parent / "tools" / "tinysa_sweeps.py"
+SWEEP_PORT = 11115  # tinysa_sweeps.py sends each sweep here
 from tcp_run_power_profile import BIN_US as SERVER_BIN_US, EXPERT_MAX_DBM, RECEIVED_DIR, SAFE_MAX_DBM, Refused, at_fixed_cw, \
     to_profile
 
 # the tinySA GUI's palette: measured blue there, drive red here (as in the overlay plots)
 DRIVE_COLOR, LINE_COLOR = "#d04040", "#2a78d6"
 SURFACE, INK, INK_2 = "#fcfcfb", "#0b0b0b", "#52514e"
+AXIS_LABEL, TICK_PT = "15pt", 14  # axis titles and tick numbers: readable from a distance
 ON_COLOR, WARN_COLOR = "#1a8f5a", "#9a6700"
+SERVER_OFF_STYLE = ("QPushButton { font-size: 13pt; font-weight: 700; padding: 7px 18px; border: 1px solid #9a9a96;"
+                    " border-radius: 4px; background: #f1f1ef; }")  # big, as the NMR GUI's Start client
+SERVER_ON_STYLE = (f"QPushButton {{ background: {ON_COLOR}; color: white; font-size: 13pt; font-weight: 700;"
+                   f" border: 1px solid {ON_COLOR}; border-radius: 4px; padding: 7px 18px; }}"
+                   f" QPushButton:disabled {{ background: #9fbfae; color: white; }}")
 HOLD_LEVEL_DBM = -9.0  # the offset check: no pad needed in front of the tinySA
 SERVER_SCRIPT = Path(__file__).resolve().with_name("tcp_run_power_profile.py")
 MODEL_FILE = Path(__file__).resolve().parent.parent / "model" / "power_model.pth"  # copied here by hand, not in git
 SERVER_DBM = 1.0  # the trigger server's level by default: the MXG sits there and no bin goes above it
 PLAYED_LINE = re.compile(r"^(\S+) TRIG from \S+: PLAYED event (\S+): .*?run (\S+?),.*?"
                          r"(RF switched on|updated in place|reloaded), RF on it ([\d.]+) ms")
+TIMING_STEPS = [("read", "read event", "#56B4E9"), ("make", "make profile (AI-inferred or mode)", "#CC79A7"),
+                ("build", "FM/AM synthesis", "#D55E00"), ("rf", "card write", "#0072B2"),
+                ("total", "event to RF", "#222222")]  # the NMR GUI's colours
 PLAY_LINE = re.compile(r"^answer: OK playing .*?run (\S+?),.*?(RF switched on|updated in place|reloaded), "
                        r"RF on it ([\d.]+) ms after the message")  # a profile played on arrival (client --watch)
+REFUSED_LINE = re.compile(r"^\S+ TRIG from \S+: (event \S+ refused: .*|.*RF unchanged)$")  # TRIG,<event> not played
 MISSED_LINE = re.compile(r"nothing armed, RF unchanged \((\d+) missed of (\d+)\)")
 SETTINGS = ("ssrf-loop", "gui_run_power_profile")  # Qt's per-user store (registry on Windows), not a file here
 
@@ -142,14 +166,15 @@ def style_plot(plot, bottom, left):
     if hasattr(plot, "setBackground"):  # a PlotWidget; a plot inside a layout takes the layout's background
         plot.setBackground(SURFACE)
     plot.showGrid(x=True, y=True, alpha=0.15)
-    plot.setLabel("bottom", bottom, **{"font-size": "12pt"})
-    plot.setLabel("left", left, **{"font-size": "12pt"})
+    plot.setLabel("bottom", bottom, **{"font-size": AXIS_LABEL})
+    plot.setLabel("left", left, **{"font-size": AXIS_LABEL})
     for axis in ("bottom", "left"):
         a = plot.getAxis(axis)
         a.setPen(INK_2)
         a.setTextPen(INK_2)
-        a.setStyle(tickFont=QFont("Arial", 11))
+        a.setStyle(tickFont=QFont("Arial", TICK_PT), tickTextOffset=6)
         a.enableAutoSIPrefix(False)
+    plot.getAxis("left").setWidth(92)  # room for the bigger tick numbers and the title beside them
 
 
 def bin_steps(freq_mhz, values):
@@ -286,11 +311,40 @@ class MainWindow(QMainWindow):
                                "tinySA protected by its pad")
         self.expert.toggled.connect(self.toggle_expert)
         self.server_level = SERVER_DBM  # the level the running server was started with
-        self.use_model = QCheckBox("model")
-        self.use_model.setToolTip(f"the server predicts each event with {MODEL_FILE} (LabVIEW sends TRIG,<event> to "
-                                  "this computer); off: it plays the profiles the NMR client sends")
-        self.use_model.setEnabled(MODEL_FILE.is_file())
+        self.trig_mode = QComboBox()  # how LabVIEW's events become profiles here
+        self.trig_mode.addItems(list(MODE_NAMES.values()))
+        self.trig_mode.setToolTip(f"each event's profile: the model ({MODEL_FILE.name} in model/, copied here by hand), "
+                                  "or random, single frequency, sinusoidal; all up to the level")
+        lo, hi = CENTER_MHZ - HALF_SPAN_KHZ / 1e3, CENTER_MHZ + HALF_SPAN_KHZ / 1e3
+        self.trig_freq = spin(lo, hi, CENTER_MHZ, 4, " MHz", 0.001)
+        self.trig_freq.setToolTip("single: the frequency; sinusoidal: the centre")
+        self.trig_span = spin(1.0, 2 * HALF_SPAN_KHZ, 100.0, 1, " kHz", 10.0)
+        self.trig_span.setToolTip("sinusoidal: the band")
+        self.trig_periods = spin(0.1, 10.0, 2.0, 1, "", 0.5)
+        self.trig_periods.setToolTip("sinusoidal: full sine periods across the band")
+        self.mode_btn = QPushButton("Apply mode")
+        self.mode_btn.setToolTip("the running trigger server uses this from the next event")
+        self.mode_btn.setEnabled(False)
+        self.mode_btn.clicked.connect(self.apply_trig_mode)
+        self.show_boxes = {}
+        for key, name, on, tip in (
+                ("profile", "profile", True, "the profile played"),
+                ("event", "NMR event", True, "the last NMR event's signal"),
+                ("timing", "timing", True, "each step's time per event, and the time between events"),
+                ("tinysa", "tinySA", False, "the tinySA's spectrum, from a program of its own at low priority: it does "
+                                            "not slow the trigger server. Hidden: that program stops, the port is free"),
+                ("details", "details", False, "the table of bins, time per bin and Messages (the server's output); "
+                                              "they open by themselves when something goes wrong")):
+            box = QCheckBox(name)
+            box.setChecked(on)
+            box.setToolTip(f"show {tip}. With NMR event and timing both hidden, the server sends no results")
+            box.toggled.connect(lambda checked, k=key: self.show_panel(k, checked))
+            self.show_boxes[key] = box
+        self.trig_mode.currentTextChanged.connect(self.trig_fields)
+        self.model_present()
+        self.trig_fields()
         self.server_btn.toggled.connect(self.toggle_server)
+        self.server_btn.setStyleSheet(SERVER_OFF_STYLE)
         self.server = None  # the trigger server's QProcess while it runs
         self.save_defaults_btn = QPushButton("Save as default")
         self.save_defaults_btn.setToolTip("start with these settings and this window layout next time (FM offset: Save offset)")
@@ -312,13 +366,16 @@ class MainWindow(QMainWindow):
                      labelled("pass", self.pass_us), labelled(self.reverse, self.keep_average),
                      labelled("run", self.seconds), labelled("FM offset", self.offset, self.offset_from),
                      labelled(self.hold_btn, "line at", self.measured, self.save_offset_btn),
-                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled("level", self.server_dbm, self.expert, self.use_model, self.server_btn),
+                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled("events ->", self.trig_mode, self.trig_freq, "span", self.trig_span, "periods", self.trig_periods,
+                              self.mode_btn),
+                     labelled("level", self.server_dbm, self.expert, self.server_btn),
+                     labelled("show", *self.show_boxes.values()),
                      labelled(self.save_defaults_btn, self.reset_defaults_btn)):
             bar.addWidget(unit)
 
         # --- status line
         self.status = QLabel("")
-        self.status.setStyleSheet(f"color: {INK_2}; font-size: 10pt;")
+        self.status.setStyleSheet(f"color: {INK_2}; font-size: 12pt;")
         self.status.setWordWrap(True)
         self.rf_label = QLabel("RF off")
         self.rf_label.setStyleSheet(f"color: {INK_2}; font-size: 12pt; font-weight: 600;")
@@ -339,13 +396,81 @@ class MainWindow(QMainWindow):
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)  # never "32.6...": Windows scaling measures a bit short
         self.table.setWordWrap(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)  # sized in show_plan
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self.plot, "Profile")
-        self.tabs.setTabBarAutoHide(True)  # one tab: no tab bar
+        timing = QWidget()
+        tl = QVBoxLayout(timing)
+        tl.setContentsMargins(0, 4, 0, 0)
+        self.group = QSpinBox()
+        self.group.setRange(1, 500)
+        self.group.setValue(10)
+        self.group.valueChanged.connect(lambda _: self.draw_timing())
+        self.timing_note = QLabel("")
+        self.timing_note.setStyleSheet(f"color: {INK_2};")
+        tl.addWidget(labelled("each marker: mean ± spread of", self.group, "events", self.timing_note))
+        self.timing_plot = pg.PlotWidget()
+        style_plot(self.timing_plot, "event number", "ms")
+        key_line = QLabel("   ".join(f'<span style="color:{c}; font-size:14pt;">&#9679;</span> {n}'
+                                       for _, n, c in TIMING_STEPS))  # the legend, above the plot: never over the data
+        tl.addWidget(key_line)
+        self.timing_curves = {}
+        for key, name, colour in TIMING_STEPS:
+            curve = self.timing_plot.plot(pen=pg.mkPen(colour, width=2.5 if key == "total" else 1.5), symbol="o",
+                                          symbolSize=7, symbolBrush=colour, symbolPen=None, name=name)
+            bars = pg.ErrorBarItem(pen=pg.mkPen(colour, width=1), beam=0)
+            self.timing_plot.addItem(bars)
+            self.timing_curves[key] = (curve, bars)
+        tl.addWidget(self.timing_plot, 3)
+        self.since_plot = pg.PlotWidget()
+        style_plot(self.since_plot, "event number", "s")
+        self.since_plot.setMinimumHeight(95)
+        self.timing_plot.setMinimumHeight(170)
+        self.since_plot.setXLink(self.timing_plot)
+        self.since_curve = self.since_plot.plot(pen=pg.mkPen("#555555", width=1.5), symbol="o", symbolSize=6,
+                                                symbolBrush="#555555", symbolPen=None)
+        self.since_bars = pg.ErrorBarItem(pen=pg.mkPen("#555555", width=1), beam=0)
+        self.since_plot.addItem(self.since_bars)
+        tl.addWidget(self.since_plot, 2)
+        self.event_plot = pg.PlotWidget()
+        style_plot(self.event_plot, "frequency (MHz)", "NMR signal")
+        self.event_curve = self.event_plot.plot(pen=pg.mkPen(INK, width=1.5))
+        self.event_dot = self.event_plot.plot([], [], pen=None, symbol="o", symbolSize=9, symbolBrush=DRIVE_COLOR)
+        self.event_tip = pg.TextItem("", color=INK, fill=pg.mkBrush(255, 255, 255, 230), border=pg.mkPen("#8a93a3"))
+        self.event_tip.setZValue(10)
+        self.event_plot.addItem(self.event_tip, ignoreBounds=True)  # never part of the plot's range
+        self.event_xy = (np.array([]), np.array([]))
+        self.event_plot.scene().sigMouseMoved.connect(self.hover_event)
+        self.build_tinysa_panel()
+        self.panels = {}
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(6)
+        for key, title, widget, row, col in (("profile", "Profile played", self.plot, 0, 0),
+                                             ("event", "NMR event", self.event_plot, 0, 1),
+                                             ("timing", "Timing", timing, 1, 0),
+                                             ("tinysa", "tinySA", self.sa_widget, 1, 1)):
+            box = QGroupBox(title)
+            box.setStyleSheet("QGroupBox { font-weight: 600; }")
+            inner = QVBoxLayout(box)
+            inner.setContentsMargins(4, 4, 4, 4)
+            inner.addWidget(widget)
+            grid.addWidget(box, row, col)
+            self.panels[key] = box
+        self.grid_layout = grid  # the panels shown share the space equally (fit_grid)
+        self.grid = QWidget()
+        self.grid.setLayout(grid)
+        self.event_times = []  # per event made into a profile here: number, step times (ms), s since the one before
+        self.last_event = None  # the newest event's results, as the server sent them
+        self.timing_drawn = 0
+        self.event_drawn = None
+        self.udp = QUdpSocket(self)
+        if not self.udp.bind(QHostAddress(QHostAddress.SpecialAddress.LocalHost), MONITOR_PORT):
+            self.udp_note = f"port {MONITOR_PORT} is in use (another of these windows?): events will not be shown here"
+        self.udp.readyRead.connect(self.read_results)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)  # the trigger server prints a few lines per event
         self.log.setFont(QFont("Menlo", 10))
+        if getattr(self, "udp_note", None):
+            self.log.appendPlainText(self.udp_note)
         self.time_plot = pg.PlotWidget()
         style_plot(self.time_plot, "frequency (MHz)", "µs per bin")
         self.time_curve = self.time_plot.plot(pen=pg.mkPen(LINE_COLOR, width=2), connect="finite")
@@ -360,9 +485,9 @@ class MainWindow(QMainWindow):
         self.lower = lower
         panes = QSplitter(Qt.Orientation.Vertical)
         self.panes = panes
-        panes.addWidget(self.tabs)
+        panes.addWidget(self.grid)
         panes.addWidget(lower)
-        panes.setSizes([420, 220])
+        panes.setSizes([760, 150])
         panes.setChildrenCollapsible(False)
 
         root = QVBoxLayout()
@@ -372,7 +497,7 @@ class MainWindow(QMainWindow):
         central = QWidget()
         central.setLayout(root)
         self.setCentralWidget(central)
-        self.resize(1100, 720)
+        self.resize(1400, 900)
         self.setMinimumSize(480, 400)
 
         self.clock = QTimer(self)
@@ -381,12 +506,21 @@ class MainWindow(QMainWindow):
         self.server_clock.timeout.connect(self.server_tick)
         self.builtin = {k: self.widget_value(w) for k, w in self.saved_widgets().items()}
         self.load_defaults()
+        for key, box in self.show_boxes.items():
+            (self.panels[key] if key in self.panels else self.lower).setVisible(box.isChecked())
+        self.fit_grid()
         self.update_plan()
 
     # --- saved defaults
     def saved_widgets(self):
         return {"profile": self.profile, "bin_us": self.bin_us, "pass_us": self.pass_us, "reverse": self.reverse,
-                "keep_average": self.keep_average, "seconds": self.seconds, "show_as": self.show_as, "unit": self.unit, "server_dbm": self.server_dbm}
+                "keep_average": self.keep_average, "seconds": self.seconds, "show_as": self.show_as, "unit": self.unit, "server_dbm": self.server_dbm,
+                "trig_mode": self.trig_mode, "trig_freq": self.trig_freq, "trig_span": self.trig_span,
+                "trig_periods": self.trig_periods,
+                **{f"show_{k}": b for k, b in self.show_boxes.items()},
+                "sa_center": self.sa_center, "sa_span": self.sa_span, "sa_points": self.sa_points,
+                "sa_rbw": self.sa_rbw, "sa_average": self.sa_average, "sa_unit": self.sa_unit,
+                "sa_mode": self.sa_mode, "sa_hold": self.sa_hold}
 
     @staticmethod
     def widget_value(w):
@@ -422,6 +556,8 @@ class MainWindow(QMainWindow):
         store = QSettings(*SETTINGS)
         for key, w in self.saved_widgets().items():
             if store.contains(key):
+                if isinstance(w, QComboBox) and w is not self.profile and w.findText(str(store.value(key))) < 0:
+                    continue  # a choice that no longer exists (renamed): keep the built-in one
                 try:
                     self.set_widget(w, store.value(key))
                 except (TypeError, ValueError):
@@ -509,7 +645,7 @@ class MainWindow(QMainWindow):
         else:
             self.plot.enableAutoRange(axis="y")
         what = "power over a pass" if self.show_as.currentText() == "power over a pass" else "level on bin"
-        self.plot.setLabel("left", f"{what} ({'mW' if in_mw else 'dBm'})", **{"font-size": "12pt"})
+        self.plot.setLabel("left", f"{what} ({'mW' if in_mw else 'dBm'})", **{"font-size": AXIS_LABEL})
         self.table.setRowCount(len(d.freq_mhz))
         for r, row in enumerate(zip(d.freq_mhz, d.power_dbm, d.time_weight, d.bin_us_each, d.fm_volts, d.am_volts,
                                     d.power_over_pass_dbm)):
@@ -629,7 +765,7 @@ class MainWindow(QMainWindow):
         self.rf_label.setStyleSheet(f"color: {INK_2}; font-size: 12pt; font-weight: 600;")
         if error:
             self.log.appendPlainText(f"failed: {error}")
-            self.side.setCurrentWidget(self.log)  # show what went wrong
+            self.show_details()  # show what went wrong
             self.say_status(f"failed: {error}", WARN_COLOR)
             self.set_running(False)
         else:
@@ -645,6 +781,390 @@ class MainWindow(QMainWindow):
             self.server.closeWriteChannel()  # the server sees its input close: RF off, then it ends
             proc = self.server
             QTimer.singleShot(15000, lambda: proc.state() != QProcess.ProcessState.NotRunning and proc.kill())
+
+    def model_present(self):
+        """The model choice only when its file is here; without it, a saved choice of model falls back to random."""
+        there = MODEL_FILE.is_file()
+        self.trig_mode.model().item(0).setEnabled(there)
+        if not there and self.trig_mode.currentIndex() == 0:
+            self.trig_mode.setCurrentIndex(1)
+
+    def trig_key(self):
+        return list(MODE_NAMES)[self.trig_mode.currentIndex()]
+
+    def trig_fields(self, *_):
+        key = self.trig_key()
+        self.trig_freq.setEnabled(key in ("single", "sine"))
+        for w in (self.trig_span, self.trig_periods):
+            w.setEnabled(key == "sine")
+
+    def trig_settings(self):
+        return {"mode": self.trig_key(), "freq_mhz": round(self.trig_freq.value(), 6),
+                "span_khz": self.trig_span.value(), "periods": self.trig_periods.value()}
+
+    def trig_args(self):
+        t = self.trig_settings()
+        return ["--mode", t["mode"], "--freq-mhz", f"{t['freq_mhz']:g}", "--span-khz", f"{t['span_khz']:g}",
+                "--periods", f"{t['periods']:g}"]
+
+    def apply_trig_mode(self):
+        """The running server makes the next events' profiles this way (it says so in Messages)."""
+        if self.server is not None:
+            self.server.write((json.dumps(self.trig_settings()) + "\n").encode())
+
+    def show_details(self):
+        """Something went wrong: open the details with Messages in front."""
+        self.show_boxes["details"].setChecked(True)
+        self.side.setCurrentWidget(self.log)
+
+    def monitoring(self):
+        """The server sends each event's results only while something here shows them."""
+        return self.show_boxes["event"].isChecked() or self.show_boxes["timing"].isChecked()
+
+    def fit_grid(self):
+        """A row or column whose panels are all off gets no space: the panels shown fill the window."""
+        where = {"profile": (0, 0), "event": (0, 1), "timing": (1, 0), "tinysa": (1, 1)}
+        shown = [where[k] for k, box in self.panels.items() if not box.isHidden()]
+        for i in (0, 1):
+            self.grid_layout.setRowStretch(i, 1 if any(r == i for r, _ in shown) else 0)
+            self.grid_layout.setColumnStretch(i, 1 if any(c == i for _, c in shown) else 0)
+
+    def show_panel(self, key, on):
+        """Show or hide a panel; a hidden one is not drawn. The tinySA's program runs only while its panel shows."""
+        if hasattr(self, "panels") and key in self.panels:
+            self.panels[key].setVisible(on)
+            self.fit_grid()
+        if key == "details" and hasattr(self, "lower"):
+            self.lower.setVisible(on)
+        if key in ("event", "timing") and self.server is not None:
+            self.server.write((json.dumps({"monitor": self.monitoring()}) + "\n").encode())
+        if key == "tinysa":
+            self.start_sweeps() if on else self.stop_sweeps()
+
+    # --- tinySA panel: tools/tinysa_sweeps.py does the reading, in a program of its own
+    def build_tinysa_panel(self):
+        self.sa_center = spin(30.0, 35.0, CENTER_MHZ, 4, " MHz", 0.01)
+        self.sa_span = spin(10.0, 2000.0, 400.0, 1, " kHz", 50.0)
+        self.sa_points = QSpinBox()
+        self.sa_points.setRange(50, 2000)
+        self.sa_points.setValue(500)
+        self.sa_rbw = spin(0.2, 100.0, 10.0, 1, " kHz", 1.0)
+        self.sa_average = QSpinBox()
+        self.sa_average.setRange(1, 100)
+        self.sa_average.setValue(5)
+        self.sa_unit = QComboBox()
+        self.sa_unit.addItems(["mW", "dBm"])
+        self.sa_mode = QComboBox()
+        self.sa_mode.addItems(["instant", "max hold", "min hold"])
+        self.sa_mode.setToolTip("instant: each sweep (averaged over the last N). max hold: the highest power at each "
+                                "frequency over a window of the hold length; min hold: the lowest. The last finished "
+                                "window stays on screen while the next one builds up")
+        self.sa_hold = spin(0.5, 600.0, 5.0, 1, " s", 1.0)
+        self.sa_hold.setToolTip("the length of one max hold or min hold window")
+        self.sa_mode.currentTextChanged.connect(self.sweep_mode_changed)
+        self.sa_save = QCheckBox("save CSV")
+        self.sa_save.setToolTip("save every sweep to data/spectrum_<time>.csv (time,sweep,freq_mhz,dbm,mw), written by "
+                                "the tinySA's own program")
+        self.sa_save.toggled.connect(self.toggle_sweep_csv)
+        self.sa_csv = None  # the file being saved to
+        self.sa_warn = QLabel("")
+        self.sa_warn.setWordWrap(True)
+        self.sa_warn.setStyleSheet("color: white; background: #c0392b; font-weight: 700; padding: 4px 8px;"
+                                   " border-radius: 3px;")
+        self.sa_warn.hide()
+        self.sa_status = QLabel("")
+        self.sa_status.setStyleSheet(f"color: {INK_2};")
+        for w in (self.sa_center, self.sa_span, self.sa_rbw):
+            w.editingFinished.connect(self.restart_sweeps)
+        self.sa_points.editingFinished.connect(self.restart_sweeps)
+        self.sa_average.valueChanged.connect(self.set_sweep_average)
+        self.sa_unit.currentTextChanged.connect(lambda _: self.draw_sweep(force=True))
+        self.sa_info = QLabel("")
+        self.sa_info.setStyleSheet(f"color: {LINE_COLOR}; font-weight: 600;")
+        self.sa_plot = pg.PlotWidget()
+        style_plot(self.sa_plot, "frequency (MHz)", "power (mW)")
+        self.sa_curve = self.sa_plot.plot(pen=pg.mkPen(LINE_COLOR, width=1.5))
+        self.sa_widget = QWidget()
+        lay = QVBoxLayout(self.sa_widget)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(labelled("centre", self.sa_center, "span", self.sa_span, "points", self.sa_points, "RBW",
+                               self.sa_rbw))
+        lay.addWidget(labelled("average", self.sa_average, self.sa_mode, "hold", self.sa_hold, "in", self.sa_unit,
+                               self.sa_save))
+        lay.addWidget(self.sa_warn)
+        lay.addWidget(self.sa_info)
+        lay.addWidget(self.sa_status)
+        lay.addWidget(self.sa_plot)
+        self.sa_history = deque(maxlen=self.sa_average.value())
+        self.sa_drawn = 0
+        self.sa_count, self.sa_seconds = 0, 0.0
+        self.sa_freq = None
+        self.sa_held = self.sa_shown = self.sa_window_start = None
+        self.sa_window_no = 0
+        self.sa_hold.setEnabled(False)
+        self.sweeper = None
+        self.sa_restart = False  # start again once the old program has freed the port
+        self.sa_last_line = ""
+        self.sa_udp = QUdpSocket(self)
+        self.sa_udp.bind(QHostAddress(QHostAddress.SpecialAddress.LocalHost), SWEEP_PORT)
+        self.sa_udp.readyRead.connect(self.read_sweeps)
+        self.sa_clock = QTimer(self)
+        self.sa_clock.timeout.connect(self.draw_sweep)
+        self.sa_clock.start(500)
+
+    def set_sweep_average(self, n):
+        self.sa_history = deque(self.sa_history, maxlen=n)  # keeps the newest n
+        self.draw_sweep(force=True)
+
+    def start_sweeps(self):
+        if self.sweeper is not None:
+            return
+        args = ["-u", str(SWEEP_SCRIPT), "--center", f"{self.sa_center.value():g}", "--span", f"{self.sa_span.value():g}",
+                "--points", str(self.sa_points.value()), "--rbw", f"{self.sa_rbw.value():g}"]
+        if "--fake-tinysa" in sys.argv:  # tests without a tinySA
+            args.append("--fake")
+        if self.sa_save.isChecked():
+            self.sa_csv = self.new_sweep_csv()
+            args += ["--csv", str(self.sa_csv)]
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.readyReadStandardOutput.connect(lambda: self.sweep_output(proc))
+        proc.finished.connect(lambda *_: self.sweeps_finished(proc))
+        proc.errorOccurred.connect(lambda *_: self.sweeps_finished(proc))
+        self.sweeper = proc
+        self.sa_history.clear()
+        self.reset_sweep_hold()
+        self.sa_warn.hide()
+        self.sa_info.setText("")
+        self.sa_status.setText("opening the tinySA...")
+        proc.start(sys.executable, args)
+
+    def stop_sweeps(self, wait=False):
+        """Ask the program to stop (it finishes its sweep, closes the CSV and frees the port). The window does not
+        wait for it, unless it is closing; a program that does not end within 5 s is ended."""
+        proc, self.sweeper = self.sweeper, None
+        if proc is None:
+            return
+        proc.closeWriteChannel()
+        if wait:
+            if not proc.waitForFinished(5000):
+                proc.kill()
+            return
+        QTimer.singleShot(5000, lambda: proc.state() != QProcess.ProcessState.NotRunning and proc.kill())
+        self.sa_status.setText("tinySA stopped")
+
+    def sweep_output(self, proc):
+        for line in bytes(proc.readAllStandardOutput()).decode(errors="replace").splitlines():
+            line = line.strip()
+            if not line or proc is not self.sweeper:
+                continue
+            self.sa_last_line = line
+            if line.startswith("tinySA:"):  # a failure: it retries a few times
+                self.sweep_warning(line[7:].strip())
+            elif line.startswith("tinySA open"):
+                self.sa_warn.hide()
+                self.sa_status.setText("tinySA open, sweeping")
+            elif line.startswith(("saving to", "saved", "saving not")):
+                self.sa_status.setText(line)
+
+    def sweep_warning(self, reason, stopped=False):
+        if "No tinySA found" in reason:
+            hint = "check that it is switched on and plugged in with a data cable"
+        elif "Could not open" in reason or "ermission" in reason or "Access" in reason:
+            hint = "close the other tinySA window (gui_live_spectrum.py): only one program can use its port"
+        elif "Timeout" in reason or "did not answer" in reason:
+            hint = "it does not answer: switch it off and on"
+        else:
+            hint = "see the message"
+        head = "tinySA NOT RUNNING" if stopped else "tinySA not sweeping"
+        self.sa_warn.setText(f"{head}: {reason}\n{hint}" + ("\nUntick and tick tinySA to try again." if stopped else ""))
+        self.sa_warn.show()
+
+    def sweeps_finished(self, proc):
+        if getattr(self, "closing", False):
+            return
+        if self.sweeper is proc:  # ended by itself: no tinySA, or it gave up
+            self.sweeper = None
+            self.sweep_warning(self.sa_last_line.replace("tinySA:", "").strip() or "the program ended", stopped=True)
+        elif self.sa_restart and self.sweeper is None:  # the old one has freed the port: start the new one
+            self.sa_restart = False
+            if self.show_boxes["tinysa"].isChecked():
+                self.start_sweeps()
+
+    def restart_sweeps(self):
+        """New centre, span, points or RBW: a new program, once the old one has freed the port."""
+        if self.sweeper is not None:
+            self.sa_restart = True
+            self.stop_sweeps()
+
+    def new_sweep_csv(self):
+        return RUN_DATA_DIR / f"spectrum_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+
+    def toggle_sweep_csv(self, on):
+        """While it runs, the program starts or stops saving; otherwise it starts saving when it starts."""
+        if self.sweeper is None:
+            return
+        self.sa_csv = self.new_sweep_csv() if on else None
+        self.sweeper.write((json.dumps({"csv": str(self.sa_csv) if on else None}) + "\n").encode())
+
+    def sweep_mode_changed(self, *_):
+        self.sa_hold.setEnabled(self.sa_mode.currentText() != "instant")
+        self.reset_sweep_hold()
+        self.draw_sweep(force=True)
+
+    def reset_sweep_hold(self):
+        self.sa_held = self.sa_shown = self.sa_window_start = None
+        self.sa_window_no = 0
+
+    def read_sweeps(self):
+        while self.sa_udp.hasPendingDatagrams():
+            data = self.sa_udp.receiveDatagram().data()
+            try:
+                sweep = json.loads(bytes(data))
+            except ValueError:
+                continue
+            if self.sweeper is None:
+                continue  # the last one of a stopped program
+            mw = 10 ** (np.array(sweep["dbm"]) / 10)
+            f = np.linspace(sweep["f0_mhz"], sweep["f1_mhz"], len(mw))
+            if self.sa_freq is None or len(f) != len(self.sa_freq) or not np.allclose(f, self.sa_freq):
+                self.sa_history.clear()  # new settings: start over
+                self.reset_sweep_hold()
+            self.sa_freq = f
+            self.sa_history.append(mw)
+            self.sa_count += 1
+            self.sa_seconds = sweep.get("seconds", 0.0)
+            if self.sa_mode.currentText() != "instant":  # the highest (lowest) per frequency over the hold window
+                now = time.monotonic()
+                if self.sa_window_start is None:
+                    self.sa_window_start = now
+                keep = np.minimum if self.sa_mode.currentText() == "min hold" else np.maximum
+                self.sa_held = mw if self.sa_held is None else keep(self.sa_held, mw)
+                if now - self.sa_window_start >= self.sa_hold.value():
+                    self.sa_shown, self.sa_held = self.sa_held, None
+                    self.sa_window_start = now
+                    self.sa_window_no += 1
+
+    def draw_sweep(self, force=False):
+        """The average of the last sweeps (in mW), at most twice a second, only while the panel shows."""
+        if not self.show_boxes["tinysa"].isChecked() or not self.sa_history:
+            return
+        if self.sa_count == self.sa_drawn and not force:
+            return
+        self.sa_drawn = self.sa_count
+        f = self.sa_freq
+        holding = self.sa_mode.currentText() != "instant"
+        if holding:  # the last finished window, or the first one while it builds up
+            mw = self.sa_shown if self.sa_shown is not None else self.sa_held
+            if mw is None:
+                return
+        else:
+            mw = np.mean(self.sa_history, axis=0)  # average in linear power, not in dB
+        in_mw = self.sa_unit.currentText() == "mW"
+        y = mw if in_mw else 10 * np.log10(mw)
+        self.sa_curve.setData(f, y)
+        self.sa_plot.setLabel("left", f"power ({'mW' if in_mw else 'dBm'})", **{"font-size": AXIS_LABEL})
+        i = int(np.argmax(mw))
+        self.sa_info.setText(f"peak {f[i]:.4f} MHz   {10 * np.log10(mw[i]):.1f} dBm   {mw[i]:.3g} mW")
+        shown = (f"{self.sa_mode.currentText()}, window {self.sa_window_no + 1}: "
+                 f"{time.monotonic() - self.sa_window_start:.1f} of {self.sa_hold.value():g} s" if holding and
+                 self.sa_window_start is not None else f"{len(self.sa_history)}/{self.sa_history.maxlen} averaged")
+        saving = f"   saving to data/{self.sa_csv.name}" if self.sa_csv is not None and self.sweeper is not None else ""
+        self.sa_status.setText(f"sweep {self.sa_count}   {self.sa_seconds * 1e3:.0f} ms   {shown}{saving}")
+
+    def read_results(self):
+        """Each event's results from the server (UDP on this computer): kept, drawn once a second."""
+        while self.udp.hasPendingDatagrams():
+            data = self.udp.receiveDatagram().data()
+            try:
+                ev = json.loads(bytes(data))
+            except ValueError:
+                continue
+            self.last_event = ev
+            st = ev.get("steps") or {}
+            if st.get("total") is not None:
+                row = {k: st.get(k) for k, _, _ in TIMING_STEPS}
+                row.update(event=ev["event"], since=ev.get("since"))
+                self.event_times.append(row)
+
+    def draw_event(self):
+        ev = self.last_event
+        if ev is None or ev is self.event_drawn:
+            return
+        self.event_drawn = ev
+        pts = np.array(ev["points"], float)
+        n = len(pts)
+        f = ev.get("center_mhz", CENTER_MHZ) + (np.arange(n) - (n - 1) / 2) * ev.get("step_mhz", 0.002)
+        self.event_xy = (f, pts)
+        self.event_curve.setData(f, pts)
+        done = ev.get("done_s")
+        when = (time.strftime("%H:%M:%S", time.localtime(done)) + f".{int(done * 1e3) % 1000:03d}") if done else "?"
+        total = (ev.get("steps") or {}).get("total")
+        self.event_plot.setTitle(f"event {ev['event']}, completed {when}, event to RF "
+                                 + (f"{total:.2f} ms" if total is not None else "? ms") + f" ({ev.get('how')})",
+                                 color=INK, size="11pt")
+        mode = ev.get("mode", "")
+        self.panels["profile"].setTitle(mode if mode.startswith("AI") else f"Profile played: {mode}")
+
+    def hover_event(self, pos):
+        """The value of the point nearest the mouse (within 12 pixels)."""
+        f, y = self.event_xy
+        vb = self.event_plot.getPlotItem().vb
+        if len(f) == 0 or not self.event_plot.sceneBoundingRect().contains(pos):
+            self.event_tip.setText("")
+            self.event_dot.setData([], [])
+            return
+        mouse = vb.mapSceneToView(pos)
+        px = vb.mapViewToScene(pg.Point(mouse.x(), mouse.y()))
+        i = int(np.argmin(np.abs(f - mouse.x())))
+        p = vb.mapViewToScene(pg.Point(f[i], y[i]))
+        if np.hypot(p.x() - px.x(), p.y() - px.y()) > 12:
+            self.event_tip.setText("")
+            self.event_dot.setData([], [])
+            return
+        self.event_dot.setData([f[i]], [y[i]])
+        self.event_tip.setText(f"point {i}\n{f[i]:.4f} MHz\n{y[i]:.4f}")
+        right = i > 0.7 * len(f)
+        self.event_tip.setAnchor((1, 1) if right else (0, 1))
+        self.event_tip.setPos(f[i], y[i])
+
+    def draw_timing(self):
+        """Each step's time, mean ± spread over groups of events, as the NMR GUI shows it."""
+        rows = self.event_times
+        self.timing_drawn = len(rows)
+        n = self.group.value()
+        groups = [rows[i:i + n] for i in range(0, len(rows), n)]
+        for key, (curve, bars) in self.timing_curves.items():
+            if not groups:
+                curve.setData([], [])
+                bars.setData(x=np.array([]), y=np.array([]), height=np.array([]))
+                continue
+            x = np.array([np.mean([r["event"] for r in g]) for g in groups], float)
+            y = np.array([np.mean([r[key] for r in g]) for g in groups])
+            sd = np.array([np.std([r[key] for r in g]) for g in groups])
+            curve.setData(x, y)
+            bars.setData(x=x, y=y, height=2 * sd)
+        # time between events: only between consecutive events (a gap in numbers is not one interval)
+        pairs = [(r["event"], r["since"]) for prev, r in zip(rows, rows[1:])
+                 if r.get("since") is not None and r["event"] == prev["event"] + 1]
+        sgroups = [pairs[i:i + n] for i in range(0, len(pairs), n)]
+        if sgroups:
+            x = np.array([np.mean([e for e, _ in g]) for g in sgroups], float)
+            y = np.array([np.mean([v for _, v in g]) for g in sgroups])
+            sd = np.array([np.std([v for _, v in g]) for g in sgroups])
+            self.since_curve.setData(x, y)
+            self.since_bars.setData(x=x, y=y, height=2 * sd)
+        else:
+            self.since_curve.setData([], [])
+            self.since_bars.setData(x=np.array([]), y=np.array([]), height=np.array([]))
+        if rows:
+            r = rows[-1]
+            self.timing_note.setText(f"   {len(rows)} events. Last: {r['read']:.2f} + {r['make']:.2f} + "
+                                     f"{r['build']:.2f} + {r['rf']:.2f} = {r['total']:.2f} ms")
+            self.timing_note.setToolTip("read event + make profile + FM/AM synthesis + card write = event to RF, on "
+                                        "this computer, from the event's arrival")
+        else:
+            self.timing_note.setText("   no events yet")
 
     def toggle_expert(self, on):
         """Expert allows a level above SAFE_MAX_DBM, after a question; off: the level comes back to at most that."""
@@ -667,10 +1187,18 @@ class MainWindow(QMainWindow):
                 "--fixed-cw", f"{self.server_level:g}", "--stop-on-stdin-close"]
         if self.server_level > SAFE_MAX_DBM:
             args.append("--expert")
-        if self.use_model.isChecked() and MODEL_FILE.is_file():
+        if MODEL_FILE.is_file():  # loaded whenever it is there, so Apply mode can switch to it
             args += ["--model", str(MODEL_FILE)]
-        for w in (self.server_dbm, self.expert, self.use_model):
+        args += self.trig_args()
+        if not self.monitoring():
+            args.append("--no-monitor")
+        for w in (self.server_dbm, self.expert):
             w.setEnabled(False)
+        self.mode_btn.setEnabled(True)
+        self.event_times, self.timing_drawn, self.last_event, self.event_drawn = [], 0, None, None
+        self.draw_timing()
+        self.event_curve.setData([], [])
+        self.event_plot.setTitle("")
         if "--server-dry-run" in sys.argv:  # tests without the hardware
             args.append("--dry-run")
         proc = QProcess(self)
@@ -682,10 +1210,7 @@ class MainWindow(QMainWindow):
         self.served = {"triggers": 0, "missed": 0, "last": None, "run": None, "shown": None, "rf": False}
         self.server_cal = load_calibration()[1]  # the server's own calibration, for showing what it plays
         self.server_btn.setText("Trigger server: ON")
-        self.server_btn.setStyleSheet(  # own colours: Windows paints a pressed button blue, under any text colour
-            f"QPushButton {{ background: {ON_COLOR}; color: white; font-weight: 600; border: 1px solid {ON_COLOR};"
-            f" border-radius: 4px; padding: 4px 12px; }}"
-            f" QPushButton:disabled {{ background: #9fbfae; color: white; }}")
+        self.server_btn.setStyleSheet(SERVER_ON_STYLE)  # own colours: Windows paints a pressed button blue
         self.log.appendPlainText(f"--- {time.strftime('%H:%M:%S')} trigger server: {SERVER_SCRIPT.name} "
                                  + " ".join(args[2:]))
         self.side.setTabText(1, "Messages •")
@@ -724,6 +1249,11 @@ class MainWindow(QMainWindow):
                               "ms": float(m.group(3)), "after": "the profile arrived (build + card)"}
                 st["run"], st["rf"] = m.group(1), True
                 continue
+            m = REFUSED_LINE.search(line)
+            if m:  # an event the server did not play: RF stays as it was
+                st["refused"] = st.get("refused", 0) + 1
+                st["refused_why"] = m.group(1)[:90]
+                continue
             m = MISSED_LINE.search(line)
             if m:
                 st["missed"], st["triggers"] = int(m.group(1)), int(m.group(2))
@@ -739,17 +1269,23 @@ class MainWindow(QMainWindow):
         else:
             self.rf_label.setText("RF off")
             self.rf_label.setStyleSheet(f"color: {INK_2}; font-size: 12pt; font-weight: 600;")
-        last = st["last"]
         changes = st["triggers"] - st["missed"] + st.get("played", 0)
-        text = f"{changes} profile changes" + (f", {st['missed']} missed triggers" if st["missed"] else "")
-        if last is None:
-            text += ". Waiting for the first profile: start the NMR client, then LabVIEW"
-        else:
-            text += (f". Last {last['time']}: RF changed {last['ms']:.1f} ms after "
-                     f"{'the trigger' if last['after'] == 'the trigger' else 'the profile arrived'} ({last['how']})")
-        self.say_status(text, WARN_COLOR if st["missed"] else INK)
-        if st["run"] and st["run"] != st["shown"]:
+        refused = st.get("refused", 0)
+        if st["last"] is None and not refused:
+            text = "Waiting for the first event: run LabVIEW (or start the NMR client)"
+        else:  # the plots show the event, the profile and the times; here only what they do not: problems
+            text = f"{changes} events played"
+            if st["missed"]:
+                text += f",  {st['missed']} missed triggers"
+            if refused:
+                text += f",  {refused} not played (last: {st['refused_why']})"
+        self.say_status(text, WARN_COLOR if st["missed"] or refused else INK)
+        if self.show_boxes["profile"].isChecked() and st["run"] and st["run"] != st["shown"]:
             self.show_played(st["run"])
+        if self.show_boxes["timing"].isChecked() and len(self.event_times) != self.timing_drawn:
+            self.draw_timing()
+        if self.show_boxes["event"].isChecked():
+            self.draw_event()
 
     def show_played(self, run_id):
         """The profile the server saved for this run, as the server plays it (same steps as its prepare)."""
@@ -770,9 +1306,7 @@ class MainWindow(QMainWindow):
         self.drive = drive
         self.cal = self.server_cal
         self.show_plan()
-        last = self.served["last"] or {}
-        self.summary.setText(f"last played: event {last.get('event', '?')}   {len(drive.freq_mhz)} bins   "
-                             f"pass {drive.pass_us / 1e3:.3f} ms   CW {drive.cw_dbm:.2f} dBm")
+        self.summary.setText("")  # the plots say it: event, bins, time
 
     def server_finished(self, code, _status):
         self.server_output()
@@ -785,10 +1319,11 @@ class MainWindow(QMainWindow):
         self.server_btn.setChecked(False)
         self.server_btn.blockSignals(False)
         self.server_btn.setText("Trigger server: off")
-        self.server_btn.setStyleSheet("")
+        self.server_btn.setStyleSheet(SERVER_OFF_STYLE)
         self.server_dbm.setEnabled(True)
         self.expert.setEnabled(True)
-        self.use_model.setEnabled(MODEL_FILE.is_file())  # it may have been copied in meanwhile
+        self.mode_btn.setEnabled(False)
+        self.model_present()  # it may have been copied in meanwhile
         self.rf_label.setText("RF off")
         self.rf_label.setStyleSheet(f"color: {INK_2}; font-size: 12pt; font-weight: 600;")
         self.log.appendPlainText(f"--- {time.strftime('%H:%M:%S')} trigger server stopped (exit code {code})")
@@ -796,7 +1331,7 @@ class MainWindow(QMainWindow):
         self.offset.setValue(self.cal.fm_offset_khz)
         self.update_plan()
         if not asked:  # it ended by itself: show why
-            self.side.setCurrentWidget(self.log)
+            self.show_details()
             self.say_status("the trigger server stopped by itself: see Messages", WARN_COLOR)
 
     def save_measured_offset(self):
@@ -816,9 +1351,11 @@ class MainWindow(QMainWindow):
 
     def say_status(self, text, color):
         self.status.setText(text)
-        self.status.setStyleSheet(f"color: {color}; font-size: 10pt;")
+        self.status.setStyleSheet(f"color: {color}; font-size: 12pt;")
 
     def closeEvent(self, event):
+        self.closing = True
+        self.stop_sweeps(wait=True)  # its CSV closed and the port free before the window goes
         if self.server is not None:  # RF off and the server ended before the window goes
             self.server_btn.setText("stopping...")
             self.server.closeWriteChannel()
@@ -832,6 +1369,9 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    base = app.font()
+    base.setPointSize(12)  # bigger controls and labels, as in the NMR GUI
+    app.setFont(base)
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

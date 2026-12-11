@@ -23,11 +23,17 @@ Triggered mode (the NMR program says when each event is done, the profile is alr
                                           sends it after SaveData.vi, on its own connection (one per event is fine).
     PING                                  one line, no EOT: answered at once with "PONG <this computer's clock, s>",
                                           for the client to work out the difference between the two clocks.
-With --model power_model.pth (the model predicts here, model/power_model.py), LabVIEW sends the event itself:
+LabVIEW may send the event itself, to be made into a profile here (--mode):
     TRIG,<event numbers>                  one line, no EOT, no answer: SaveData.vi's numbers (header, then points).
-                                          The model makes the profile from the points and it is played at once. Its
-                                          results go to the NMR GUI (nmr_gui.py) on the computer that sent it, by UDP
-                                          on --gui-port, after the RF has changed.
+                                          Its profile is made at once and played: by the model (--mode model, with
+                                          --model power_model.pth, model/power_model.py), or random, single, sine
+                                          (profile_modes.py), never above the level (--fixed-cw, else --max-dbm).
+                                          Its results (points, profile, step times) go by UDP, after the RF has
+                                          changed: to this computer's GUI (--monitor-port) and to the NMR GUI
+                                          (nmr_gui.py) on the computer that sent it (--gui-port).
+    With --stop-on-stdin-close, a JSON line on the input changes the mode from the next event (the GUI's Apply):
+        {"mode": "sine", "freq_mhz": 32.68, "span_khz": 100, "periods": 2}
+        {"monitor": false}                    the results are no longer sent anywhere: the server only plays
 The PLAYED answer ends with the times: "| trig_pc=<s> on_pc=<s> lv_ms=<ms>" (this computer's clock, perf_counter,
 when the trigger arrived and when the card had the new profile).
 The profile is prepared when it arrives (waveforms built), so a trigger only writes it into the card. A trigger with
@@ -73,6 +79,7 @@ from mxg_driver import MxgDriver
 from rf_calibration import load_calibration
 from rf_profile import ROUNDING_DB, BinTiming, DriveError, Profile, build_waveforms, profile_to_drive
 from run_log import DATA_DIR, log_event, new_run_id, run_fields
+from profile_modes import CENTER_MHZ, NAMES, band_problem, describe, random_profile, sine_profile, single_profile
 
 PORT = 11111
 ALLOWED = lab.ALLOWED  # address starts answered: the lab network, and this computer (tests)
@@ -82,7 +89,8 @@ SAFE_MAX_DBM = 3.0  # above this only with --expert: the tinySA needs its pad (2
 EXPERT_MAX_DBM = 10.0  # never above this, even with --expert
 HEADER_NUMBERS = 27  # numbers before the points in each event (the 7th of them is the number of points)
 LABVIEW_EPOCH_S = 2082844800  # 1904-01-01 to 1970-01-01: LabVIEW's times count from 1904
-GUI_PORT = 11113  # --model: each event's results go to nmr_gui.py on the sending computer, on this UDP port
+GUI_PORT = 11113  # TRIG,<event>: each event's results go to nmr_gui.py on the sending computer, on this UDP port
+MONITOR_PORT = 11114  # ... and to gui_run_power_profile.py on this computer, on this UDP port
 BIN_US = 51.0  # dwell per bin (plus the 15 us step): 66.25 us per bin, the production setting
 RECEIVED_DIR = DATA_DIR / "from_nmr"
 now = time.perf_counter  # fine-grained clock (time.monotonic ticks only every 15.6 ms on Windows)
@@ -241,9 +249,51 @@ class ProfileServer:
         self.last_trig = None  # perf_counter of the last TRIG: how soon after it the next profile was armed
         self.mixed_noted = False
         self.model = self.model_name = None  # --model: set by load_model()
-        self.gui_port = GUI_PORT
+        self.gui_port, self.monitor_port = GUI_PORT, MONITOR_PORT
+        self.monitor = True  # off: no results are sent (the GUI's monitor switch)
         self.gui = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # results to nmr_gui.py, after the RF changed
         self.last_event = self.last_event_t = None
+        self.mode = {"mode": "random", "freq_mhz": CENTER_MHZ, "span_khz": 100.0, "periods": 2.0}  # TRIG,<event>
+        self.rng = np.random.default_rng()
+
+    @property
+    def level(self):
+        """The top power of every profile made here: the MXG's fixed level, or the limit."""
+        return self.fixed_cw if self.fixed_cw is not None else self.setup.max_dbm
+
+    def mode_text(self):
+        m = self.mode
+        if m["mode"] == "model":
+            return f"AI-inferred power profile ({self.model_name}), up to {self.level:g} dBm"
+        return describe(m["mode"], m["freq_mhz"], self.level, m["span_khz"], m["periods"])
+
+    def set_mode(self, change):
+        """A mode change (the GUI's Apply): used from the next event. Returns what was refused, or None."""
+        if "monitor" in change:
+            self.monitor = bool(change["monitor"])
+        new = dict(self.mode)
+        for k in ("mode", "freq_mhz", "span_khz", "periods"):
+            if k in change:
+                new[k] = change[k] if k == "mode" else float(change[k])
+        if new["mode"] not in NAMES:
+            return f"unknown mode {new['mode']!r}"
+        if new["mode"] == "model" and self.model is None:
+            return "no model loaded (--model)"
+        problem = band_problem(new["mode"], new["freq_mhz"], new["span_khz"], new["periods"])
+        if problem:
+            return problem
+        self.mode = new
+        return None
+
+    def make_profile(self, points):
+        m = self.mode
+        if m["mode"] == "model":
+            return self.power_model.predict(self.model, points, top_dbm=self.level)
+        if m["mode"] == "single":
+            return single_profile(m["freq_mhz"], self.level)
+        if m["mode"] == "sine":
+            return sine_profile(m["freq_mhz"], self.level, m["span_khz"], m["periods"])
+        return random_profile(self.rng, top_dbm=self.level)
 
     def load_model(self, path):
         """--model: the trained model (a .pth file, copied here by hand). Needs PyTorch on this computer."""
@@ -253,12 +303,12 @@ class ProfileServer:
         self.model = power_model.load(path)
         self.model_name = Path(path).name
         self.model_points = self.model.net[0].in_features
-        top = self.fixed_cw if self.fixed_cw is not None else self.setup.max_dbm
         freq, mw = power_model.predict(self.model, np.zeros(self.model_points))  # the first prediction is slower
-        self.say(f"model {self.model_name}: {self.model_points} points in, {len(freq)} bins out, up to {top:g} dBm")
+        self.say(f"model {self.model_name}: {self.model_points} points in, {len(freq)} bins out, up to {self.level:g} dBm")
 
-    def model_event(self, text, peer, t_trig):
-        """TRIG,<event>: the model makes the profile, it is played at once. No answer; the NMR GUI hears of it."""
+    def event_trigger(self, text, peer, t_trig):
+        """TRIG,<event>: its profile is made by the mode (the model, or random, single, sine) and played at once.
+        No answer; the NMR GUI hears of it."""
         ev = event_from_numbers(text)
         clock = time.strftime("%H:%M:%S")
         if ev is None:
@@ -266,12 +316,11 @@ class ProfileServer:
             return
         t_read = now()
         number = ev["number"]
-        if len(ev["points"]) != self.model_points:
+        if self.mode["mode"] == "model" and len(ev["points"]) != self.model_points:
             self.say(f"{clock} TRIG from {peer}: event {number} has {len(ev['points'])} points, the model takes "
                      f"{self.model_points}: RF unchanged")
             return
-        top = self.fixed_cw if self.fixed_cw is not None else self.setup.max_dbm
-        freq, mw = self.power_model.predict(self.model, ev["points"], top_dbm=top)
+        freq, mw = self.make_profile(ev["points"])
         t_pred = now()
         m = {"freq": [float(v) for v in freq], "pow": [float(v) for v in mw], "run_s": None, "finished": False,
              "stop": False, "status": False, "arm": False, "played": False}
@@ -284,7 +333,8 @@ class ProfileServer:
             steps.update(build=(t_built - t_pred) * 1e3, rf=(t_on - t_built) * 1e3, total=(t_on - t_trig) * 1e3)
             self.say(f"{clock} TRIG from {peer}: PLAYED event {number}: {self.describe(st)}, {how}, RF on it "
                      f"{steps['total']:.1f} ms after the trigger | read_ms={steps['read']:.3f} "
-                     f"predict_ms={steps['make']:.3f} build_ms={steps['build']:.3f} card_ms={steps['rf']:.3f}")
+                     f"make_ms={steps['make']:.3f} build_ms={steps['build']:.3f} card_ms={steps['rf']:.3f} "
+                     f"total_ms={steps['total']:.3f} mode={self.mode['mode']}")
             how = {"updated in place": "in place", "RF switched on": "RF on"}.get(how, how)
         except Refused as e:
             how = "refused"
@@ -292,17 +342,24 @@ class ProfileServer:
         skipped = number - self.last_event - 1 if self.last_event is not None else 0
         since = time.time() - self.last_event_t if self.last_event_t else None
         self.last_event, self.last_event_t = number, time.time()
-        if self.gui_port:  # after the RF changed: outside the timed part
+        targets = [(peer, self.gui_port)] if self.gui_port else []
+        targets += [("127.0.0.1", self.monitor_port)] if self.monitor_port else []
+        if self.monitor and targets:  # after the RF changed: outside the timed part
             try:
-                self.gui.sendto(json.dumps({
+                packet = json.dumps({
                     "event": number, "time": time.strftime("%H:%M:%S") + f".{int(time.time() * 1e3) % 1000:03d}",
-                    "file": "TCP", "how": how, "done_s": ev["time_s"], "mode": f"model {self.model_name}",
+                    "file": "TCP", "how": how, "done_s": ev["time_s"], "mode": self.mode_text(),
                     "skipped": skipped, "since": since, "points": [round(v, 4) for v in ev["points"]],
                     "freq_mhz": [round(v, 6) for v in m["freq"]],
-                    "dbm": [round(float(v), 3) for v in 10 * np.log10(mw)], "steps": steps}).encode(),
-                    (peer, self.gui_port))
-            except (OSError, ValueError):
-                pass
+                    "dbm": [round(float(v), 3) for v in 10 * np.log10(mw)], "steps": steps,
+                    "center_mhz": ev["header"][4], "step_mhz": ev["header"][5]}).encode()
+            except ValueError:
+                packet = None
+            for target in targets if packet else []:
+                try:
+                    self.gui.sendto(packet, target)
+                except OSError:
+                    pass
 
     @property
     def running(self):
@@ -545,17 +602,14 @@ def connection(server, soc, peer, stop, say):
             if not lines and line.strip().upper().startswith("TRIG,"):  # LabVIEW's event: the model plays it
                 t_trig = now()
                 with server.lock:
-                    if server.model is None:
-                        say("TRIG with an event, but no model (start with --model): RF unchanged")
-                    else:
+                    try:
+                        server.event_trigger(line.strip()[5:], peer, t_trig)
+                    except Exception as e:
+                        say(f"event failed: {e}")
                         try:
-                            server.model_event(line.strip()[5:], peer, t_trig)
-                        except Exception as e:
-                            say(f"event failed: {e}")
-                            try:
-                                server.shutdown()
-                            except Exception as e2:
-                                say(f"RF off failed too: {e2}")
+                            server.shutdown()
+                        except Exception as e2:
+                            say(f"RF off failed too: {e2}")
                     server.do_records()
                 continue
             if not lines and line.strip().upper().startswith("TRIG"):  # a trigger: one line, act at once
@@ -648,26 +702,56 @@ def main():
     p.add_argument("--expert", action="store_true",
                    help=f"allow --max-dbm and --fixed-cw above {SAFE_MAX_DBM:g} dBm (up to {EXPERT_MAX_DBM:g}): only with "
                         "the tinySA protected by its pad")
-    p.add_argument("--model", metavar="PTH", help="a trained model (model/power_model.py): LabVIEW's TRIG,<event> "
-                   "is predicted and played here (needs PyTorch)")
+    p.add_argument("--model", metavar="PTH", help="a trained model (model/power_model.py), for --mode model (needs "
+                   "PyTorch)")
+    p.add_argument("--mode", choices=list(NAMES), help="how LabVIEW's TRIG,<event> becomes a profile here (default: "
+                   "model with --model, else random)")
+    p.add_argument("--freq-mhz", type=float, default=CENTER_MHZ, help=f"single: the frequency; sine: the centre "
+                   f"(default {CENTER_MHZ})")
+    p.add_argument("--span-khz", type=float, default=100.0, help="sine: the band, kHz (default 100)")
+    p.add_argument("--periods", type=float, default=2.0, help="sine: full periods across the band (default 2)")
     p.add_argument("--gui-port", type=int, default=GUI_PORT,
-                   help=f"with --model: each event's results to nmr_gui.py on the sending computer (default {GUI_PORT}; 0: no)")
+                   help=f"TRIG,<event>: each event's results to nmr_gui.py on the sending computer (default {GUI_PORT}; 0: no)")
+    p.add_argument("--monitor-port", type=int, default=MONITOR_PORT, help=f"TRIG,<event>: each event's results to "
+                   f"the GUI on this computer (default {MONITOR_PORT}; 0: no)")
+    p.add_argument("--no-monitor", action="store_true", help="TRIG,<event>: send no results at all (only play)")
     p.add_argument("--dry-run", action="store_true", help="no hardware: check the link and the profiles")
     p.add_argument("--stop-on-stdin-close", action="store_true",
                    help="stop (RF off) when the input closes: how gui_run_power_profile.py stops the server it started")
     a = p.parse_args()
     quit_event = None
+    servers = []  # the server, once made: mode changes on the input go to it
     if a.stop_on_stdin_close:
         quit_event = threading.Event()
 
-        def watch_stdin():  # EOF: the GUI closed the pipe, or the GUI is gone
-            while sys.stdin.readline():
-                pass
+        def watch_stdin():  # a JSON line: a mode change (the GUI's Apply). EOF: the GUI closed the pipe, or is gone
+            while True:
+                line = sys.stdin.readline()
+                if not line:
+                    break
+                try:
+                    change = json.loads(line)
+                except ValueError:
+                    continue
+                if not servers:
+                    continue
+                with servers[0].lock:
+                    problem = servers[0].set_mode(change)
+                    if "monitor" in change:
+                        print("monitor " + ("on: each event's results go to the GUIs" if servers[0].monitor else
+                                            "off: no results sent, the server only plays"), flush=True)
+                    if set(change) - {"monitor"}:
+                        print(f"mode not changed: {problem}" if problem else
+                              f"profile mode from the next event: {servers[0].mode_text()}", flush=True)
             quit_event.set()
         threading.Thread(target=watch_stdin, daemon=True).start()
 
     if os.name == "nt":  # Windows wakes waiting threads only every 15.6 ms; 1 ms makes the card write return sooner
         ctypes.windll.winmm.timeBeginPeriod(1)
+        try:  # above normal: the GUI's drawing and the tinySA sweeps (below normal) never come first
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x8000)
+        except Exception as e:
+            print(f"priority not raised: {e}")
     setup, cal = load_calibration()
     if a.offset is not None:
         cal = replace(cal, fm_offset_khz=a.offset, fm_offset_from="--offset")
@@ -689,9 +773,15 @@ def main():
     mxg_cm = None if a.dry_run else MxgDriver(setup)
     def server(mxg):
         srv = ProfileServer(mxg, setup, cal, timing, a.absolute, a.fixed_cw)
-        srv.gui_port = a.gui_port
+        srv.gui_port, srv.monitor_port, srv.monitor = a.gui_port, a.monitor_port, not a.no_monitor
         if a.model:
             srv.load_model(a.model)
+        problem = srv.set_mode({"mode": a.mode or ("model" if a.model else "random"), "freq_mhz": a.freq_mhz,
+                                "span_khz": a.span_khz, "periods": a.periods})
+        if problem:
+            raise SystemExit(f"--mode: {problem}")
+        print(f"LabVIEW's events (TRIG,<event>): {srv.mode_text()}")
+        servers.append(srv)
         return srv
     if a.dry_run:
         serve(server(DryRunMxg(setup, print)), a.port, quit_event=quit_event)

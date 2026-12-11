@@ -40,6 +40,8 @@ try:
 except ImportError:
     import lab_settings_example as lab
 from PyComm.Tcp import ReceiveLines  # noqa: E402
+from profile_modes import (BINS, CENTER_MHZ, DEPTH_DB, MODES, band_problem, describe, random_profile,  # noqa: E402
+                           sine_profile, single_profile)
 
 
 def SendLine(soc, text):
@@ -50,38 +52,15 @@ RF_COMPUTER = lab.RF_COMPUTER  # the RF computer
 PORT = 11111
 GUI_PORT = 11113  # with --on-event: each event, its profile and times go here (nmr_gui.py), after the RF answer
 EVENT_PORT = 11112  # --on-event: LabVIEW's TRIG comes here, on this computer
-CENTER_MHZ = 32.68
-HALF_SPAN_KHZ = 190.0  # the RF side drives 32.68 MHz +/- 200 kHz; stay a little inside
-SPACING_KHZ = 2.7  # bin spacing, as in the target profile
-BINS = 20
 MAX_DBM = 1.0  # the power by default: random's top, single's level, sine's peak (the RF server's level by default)
 SAFE_MAX_DBM = 3.0  # no bin above this, unless --expert (Expert in nmr_gui.py): the tinySA needs its pad above it
 EXPERT_MAX_DBM = 10.0  # never above this, even with --expert
-DEPTH_DB = 15.0  # random bins from the power - DEPTH_DB to the power (the AM reaches about 18 dB below the strongest bin)
 HEADER_NUMBERS = 27  # numbers before the points in each event (the 7th of them is the number of points)
 LABVIEW_EPOCH_S = 2082844800  # 1904-01-01 to 1970-01-01: the NMR program's times count from 1904
 DATA_DIR = Path(__file__).resolve().parent / "data"  # timing CSVs go here (made if missing)
 
 
 # ---- profiles
-
-def random_profile(rng, bins=BINS, max_dbm=MAX_DBM, depth_db=DEPTH_DB):
-    """bins bins, 2.7 kHz apart, in 1 to 3 blocks with gaps between; random power per bin. Returns (freq_mhz, mW)."""
-    grid = np.arange(-HALF_SPAN_KHZ, HALF_SPAN_KHZ + 1e-9, SPACING_KHZ)  # every frequency a bin may use, kHz
-    n_blocks = int(rng.integers(1, min(3, bins // 4) + 1)) if bins >= 4 else 1
-    cuts = np.sort(rng.choice(np.arange(1, bins), n_blocks - 1, replace=False)) if n_blocks > 1 else []
-    sizes = np.diff(np.concatenate([[0], cuts, [bins]])).astype(int)
-    free = np.ones(len(grid), bool)
-    freq = []
-    for size in sizes:
-        starts = [i for i in range(len(grid) - size + 1) if free[max(i - 5, 0):i + size + 5].all()]  # 5-bin gaps
-        i0 = int(rng.choice(starts))
-        free[i0:i0 + size] = False
-        freq += list(CENTER_MHZ + grid[i0:i0 + size] / 1e3)
-    freq = np.sort(np.array(freq))
-    dbm = rng.uniform(max_dbm - depth_db, max_dbm, len(freq))
-    return freq, 10 ** (dbm / 10)
-
 
 def read_csv(path):
     """A profile CSV: header freq_mhz,power_mw or freq_mhz,power_dbm (as in profiles/); lines starting with # are
@@ -536,9 +515,6 @@ def watch(a, rng):
 
 # ---- on-event mode: TRIG -> read the event -> make its profile -> play
 
-MODES = ("random", "single", "sine")
-
-
 def set_limit(a):
     """The highest power allowed: --max-dbm if given, otherwise SAFE_MAX_DBM, or EXPERT_MAX_DBM with --expert."""
     a.max_dbm = a.max_given if a.max_given is not None else (EXPERT_MAX_DBM if a.expert else SAFE_MAX_DBM)
@@ -552,35 +528,20 @@ def mode_problem(a):
         expert = not a.expert and a.max_given is None and a.power_dbm <= EXPERT_MAX_DBM + 1e-9
         return (f"power {a.power_dbm:g} dBm is above the limit of {a.max_dbm:g} dBm"
                 + (": above that needs Expert (--expert)" if expert else ""))
-    lo, hi = CENTER_MHZ - HALF_SPAN_KHZ / 1e3, CENTER_MHZ + HALF_SPAN_KHZ / 1e3
-    half = a.span_khz / 2e3 if a.mode == "sine" else 0.0
-    if a.mode != "random" and not (lo - 1e-9 <= a.freq_mhz - half and a.freq_mhz + half <= hi + 1e-9):
-        return f"{a.freq_mhz - half:.4f} to {a.freq_mhz + half:.4f} MHz is outside {lo:.3f} to {hi:.3f} MHz"
-    if a.mode == "sine" and (a.span_khz <= 0 or a.periods <= 0):
-        return "span and periods must be above 0"
-    return None
+    return band_problem(a.mode, a.freq_mhz, a.span_khz, a.periods)
 
 
 def mode_text(a):
-    if a.mode == "single":
-        return f"single frequency {a.freq_mhz:.4f} MHz at {a.power_dbm:g} dBm"
-    if a.mode == "sine":
-        return (f"sinusoidal: {a.freq_mhz:.4f} MHz +/- {a.span_khz / 2:g} kHz, {a.periods:g} periods, "
-                f"peak {a.power_dbm:g} dBm")
-    return f"random (blocks of bins, {a.power_dbm - a.depth:g} to {a.power_dbm:g} dBm)"
+    return describe(a.mode, a.freq_mhz, a.power_dbm, a.span_khz, a.periods, a.depth)
 
 
 def make_profile(event, rng, a):
     """The profile for this event, by --mode (random for now; later made from the event's information).
     event: file, number, time_s (unix), header (the 27 header numbers), points. Returns (freq_mhz, power_mw)."""
-    if a.mode == "single":  # every bin at the same frequency: all the power there
-        return np.full(a.bins, a.freq_mhz), np.full(a.bins, 10 ** (a.power_dbm / 10))
-    if a.mode == "sine":  # power in mW as a sine across the band, from 10% of the peak up to the peak
-        step = a.span_khz / a.bins
-        freq = a.freq_mhz + (np.arange(a.bins) - (a.bins - 1) / 2) * step / 1e3
-        x = np.arange(a.bins) / (a.bins - 1)
-        s = (1 + np.sin(2 * np.pi * a.periods * x - np.pi / 2)) / 2
-        return freq, 10 ** (a.power_dbm / 10) * (0.1 + 0.9 * s)
+    if a.mode == "single":
+        return single_profile(a.freq_mhz, a.power_dbm, a.bins)
+    if a.mode == "sine":
+        return sine_profile(a.freq_mhz, a.power_dbm, a.span_khz, a.periods, a.bins)
     return random_profile(rng, a.bins, a.power_dbm, a.depth)
 
 

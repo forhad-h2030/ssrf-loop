@@ -125,7 +125,11 @@ class DriveSignals:
 
 
 def closest_spacing_hz(freq_mhz, span_khz):
-    return np.diff(np.sort(freq_mhz)).min() * 1e6 if len(freq_mhz) > 1 else span_khz * 1e3 / 2
+    """The smallest gap between bins; bins at the same frequency (a single frequency profile) have no gap between them,
+    and a profile without any gap counts as one bin."""
+    gaps = np.diff(np.sort(freq_mhz))
+    gaps = gaps[gaps > 1e-9]
+    return gaps.min() * 1e6 if len(gaps) else span_khz * 1e3 / 2
 
 
 def fm_volts(freq_mhz, setup, calibration):
