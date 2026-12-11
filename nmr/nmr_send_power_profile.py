@@ -277,11 +277,14 @@ class EventReader:
 
 def event_from_numbers(body):
     """An event sent with the trigger (TRIG,<header numbers>,<points>), as EventReader returns it; None if the numbers
-    are not one whole event."""
+    are not one whole event. SaveData.vi's array lacks the first 2 header numbers of the file (212.8 and 213.2, written
+    separately): they are filled with nan, so the positions match the file's."""
     try:
         n = [float(x) for x in body.split(b",") if x.strip()]
     except ValueError:
         return None
+    if len(n) > HEADER_NUMBERS - 2 and len(n) == HEADER_NUMBERS - 2 + int(n[4]):  # SaveData.vi's array
+        n = [float("nan")] * 2 + n
     if len(n) <= HEADER_NUMBERS or len(n) != HEADER_NUMBERS + int(n[6]):
         return None
     return {"file": "TCP", "number": int(n[7]), "time_s": n[2] * 1e5 + n[3] - LABVIEW_EPOCH_S,
