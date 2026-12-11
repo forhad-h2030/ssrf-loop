@@ -274,6 +274,9 @@ class MainWindow(QMainWindow):
         self.keep_average = QCheckBox("keep average")
         self.keep_average.setToolTip("with time weights: change each level so its power over a pass stays as with equal times")
         self.seconds = spin(0, 86400, 600, 0, " s", 10, special="until Stop")
+        self.seconds.setToolTip("manual Start: how long the profile plays. Trigger server: RF off when no new event "
+                                "has come for this long (each event starts it again). until Stop: never off by itself")
+        self.seconds.valueChanged.connect(lambda _: self.server_run_time())
         self.offset = spin(-50, 50, self.cal.fm_offset_khz, 2, " kHz", 0.1)
         self.offset.setToolTip("FM offset corrected for (the CW frequency moves by it)")
         self.offset_from = QLabel(self.cal.fm_offset_from)
@@ -667,8 +670,8 @@ class MainWindow(QMainWindow):
         self.server_btn.setEnabled(not running)
         for w in (self.profile, self.browse, self.bin_us, self.pass_us, self.reverse, self.keep_average, self.offset):
             w.setEnabled(not (running and self.running_hold) and not server)
-        for w in (self.seconds, self.save_offset_btn):
-            w.setEnabled(not running and not server)
+        self.seconds.setEnabled(not running)  # with the server: RF off this long after the last event
+        self.save_offset_btn.setEnabled(not running and not server)
 
     def settings(self):
         t = self.timing()
@@ -806,6 +809,11 @@ class MainWindow(QMainWindow):
         t = self.trig_settings()
         return ["--mode", t["mode"], "--freq-mhz", f"{t['freq_mhz']:g}", "--span-khz", f"{t['span_khz']:g}",
                 "--periods", f"{t['periods']:g}"]
+
+    def server_run_time(self):
+        """The run time changed while the server runs: from now, RF off this long after the last event."""
+        if self.server is not None:
+            self.server.write((json.dumps({"run_s": self.seconds.value()}) + "\n").encode())
 
     def apply_trig_mode(self):
         """The running server makes the next events' profiles this way (it says so in Messages)."""
@@ -1189,7 +1197,7 @@ class MainWindow(QMainWindow):
             args.append("--expert")
         if MODEL_FILE.is_file():  # loaded whenever it is there, so Apply mode can switch to it
             args += ["--model", str(MODEL_FILE)]
-        args += self.trig_args()
+        args += self.trig_args() + ["--event-run-s", f"{self.seconds.value():g}"]
         if not self.monitoring():
             args.append("--no-monitor")
         for w in (self.server_dbm, self.expert):

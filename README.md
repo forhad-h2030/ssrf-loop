@@ -55,6 +55,8 @@ model puts more power where the NMR signal is lower; one prediction takes about 
    - **events →** chooses each event's profile: AI-inferred, random, single frequency or sinusoidal (with frequency,
      span, periods). **Apply mode** changes it while the server runs, from the next event.
    - **level** is the top power of every profile (1 dBm by default).
+   - **run** turns the RF off when no new event has come for that long (each event starts it again); **until
+     Stop** keeps the last profile on.
    - Press **Trigger server**.
 2. **LabVIEW (NMR computer):** SendRFTrigger.vi sends `TRIG,<event numbers>` to the RF computer's address, port
    `11111`. RF-Soft-Trigger on. No script runs on the NMR computer.

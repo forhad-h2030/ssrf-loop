@@ -251,6 +251,7 @@ class ProfileServer:
         self.model = self.model_name = None  # --model: set by load_model()
         self.gui_port, self.monitor_port = GUI_PORT, MONITOR_PORT
         self.monitor = True  # off: no results are sent (the GUI's monitor switch)
+        self.event_run_s = None  # TRIG,<event>: RF off this long after the last event; None: until STOP
         self.gui = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # results to nmr_gui.py, after the RF changed
         self.last_event = self.last_event_t = None
         self.mode = {"mode": "random", "freq_mhz": CENTER_MHZ, "span_khz": 100.0, "periods": 2.0}  # TRIG,<event>
@@ -271,6 +272,12 @@ class ProfileServer:
         """A mode change (the GUI's Apply): used from the next event. Returns what was refused, or None."""
         if "monitor" in change:
             self.monitor = bool(change["monitor"])
+        if "run_s" in change:
+            self.event_run_s = float(change["run_s"]) or None
+            if self.running and self.off_at and self.event_run_s is None:
+                self.off_at = None  # now: until STOP
+            elif self.running and self.event_run_s:
+                self.off_at = now() + self.event_run_s
         new = dict(self.mode)
         for k in ("mode", "freq_mhz", "span_khz", "periods"):
             if k in change:
@@ -322,7 +329,7 @@ class ProfileServer:
             return
         freq, mw = self.make_profile(ev["points"])
         t_pred = now()
-        m = {"freq": [float(v) for v in freq], "pow": [float(v) for v in mw], "run_s": None, "finished": False,
+        m = {"freq": [float(v) for v in freq], "pow": [float(v) for v in mw], "run_s": self.event_run_s, "finished": False,
              "stop": False, "status": False, "arm": False, "played": False}
         steps = {"read": (t_read - t_trig) * 1e3, "make": (t_pred - t_read) * 1e3, "network": None, "build": None,
                  "rf": None, "back": None, "total": None}
@@ -561,7 +568,7 @@ class ProfileServer:
     def tick(self):
         """Called about once a second: RF off when RUN:SEC has run out."""
         if self.running and self.off_at and now() >= self.off_at:
-            self.rf_off("RUN:SEC done")
+            self.rf_off(f"no new event for {self.event_run_s:g} s" if self.event_run_s else "RUN:SEC done")
 
     def rf_off(self, why):
         run, fields, seconds = self.run_id, self.fields, now() - self.on_since
@@ -712,6 +719,8 @@ def main():
     p.add_argument("--periods", type=float, default=2.0, help="sine: full periods across the band (default 2)")
     p.add_argument("--gui-port", type=int, default=GUI_PORT,
                    help=f"TRIG,<event>: each event's results to nmr_gui.py on the sending computer (default {GUI_PORT}; 0: no)")
+    p.add_argument("--event-run-s", type=float, default=0.0,
+                   help="TRIG,<event>: RF off when no new event comes for this long, s (default 0: until STOP)")
     p.add_argument("--monitor-port", type=int, default=MONITOR_PORT, help=f"TRIG,<event>: each event's results to "
                    f"the GUI on this computer (default {MONITOR_PORT}; 0: no)")
     p.add_argument("--no-monitor", action="store_true", help="TRIG,<event>: send no results at all (only play)")
@@ -740,7 +749,11 @@ def main():
                     if "monitor" in change:
                         print("monitor " + ("on: each event's results go to the GUIs" if servers[0].monitor else
                                             "off: no results sent, the server only plays"), flush=True)
-                    if set(change) - {"monitor"}:
+                    if "run_s" in change:
+                        r = servers[0].event_run_s
+                        print(f"RF off {r:g} s after the last event" if r else "RF on until stopped, after the last event",
+                              flush=True)
+                    if set(change) - {"monitor", "run_s"}:
                         print(f"mode not changed: {problem}" if problem else
                               f"profile mode from the next event: {servers[0].mode_text()}", flush=True)
             quit_event.set()
@@ -774,6 +787,7 @@ def main():
     def server(mxg):
         srv = ProfileServer(mxg, setup, cal, timing, a.absolute, a.fixed_cw)
         srv.gui_port, srv.monitor_port, srv.monitor = a.gui_port, a.monitor_port, not a.no_monitor
+        srv.event_run_s = a.event_run_s or None
         if a.model:
             srv.load_model(a.model)
         problem = srv.set_mode({"mode": a.mode or ("model" if a.model else "random"), "freq_mhz": a.freq_mhz,
