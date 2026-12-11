@@ -2,12 +2,7 @@
 
 Each completed NMR event changes the RF power profile, as fast as possible, and every step of that loop is timed.
 
-```
-NMR computer                                             RF computer
-LabVIEW saves an event → TRIG ─┐                         rf/tcp_run_power_profile.py (or the GUI's Trigger server)
-nmr/nmr_send_power_profile.py ◄┘                           → FM/AM synthesis → NI PCIe-6321 → MXG N5181A FM/AM inputs
-  read NMR event → make profile → send ───────────────────►  (CW 32.68 MHz, every bin's level by the AM)
-```
+![The ssRF loop: NMR event to RF power profile](diagram/ssrf_loop.svg)
 
 A profile is 20 bins (frequency, power). The card sweeps them continuously, 66.25 µs per bin (one pass 1.325 ms), by
 driving the MXG's FM input (frequency) and AM input (level). A new profile is written into the running card, so the
@@ -68,6 +63,5 @@ before the new profile reaches its output.
 
 ## Safety
 
-- The server refuses any profile above `--max-dbm` (1 dBm), and the client never sends one.
-- With `--fixed-cw 1` the MXG stays at +1 dBm and the AM can only lower the level.
-- RF goes off on Ctrl+C in the client, on STOP, when the server stops, and when the GUI's server button is released.
+The server refuses any profile above `--max-dbm` (1 dBm), and the client never sends one. This limit is for testing:
+for production, adjust it to what the setup needs, and only after proper attenuation is in place.

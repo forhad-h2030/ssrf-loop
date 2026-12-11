@@ -28,7 +28,7 @@ import numpy as np
 STEPS = [("read", ("read_ms",), "#56B4E9", "read NMR event", 1.5),
          ("make", ("make_ms",), "#CC79A7", "make profile", 1.5),
          ("network", ("protocol_ms", "travel_ms", "network_ms"), "#E69F00", "protocol delay", 1.5),
-         ("build", ("synthesis_ms", "prep_ms", "build_ms"), "#7F7F7F", "FM/AM synthesis", 1.5),
+         ("build", ("synthesis_ms", "prep_ms", "build_ms"), "#D55E00", "FM/AM synthesis", 1.5),
          ("rf", ("card_write_ms", "card_update_ms", "rf_ms"), "#0072B2", "card write", 1.5),
          ("back", ("reply_ms", "back_ms"), "#009E73", "reply (RF → NMR, after the change)", 1.0),
          ("total", ("event_to_rf_ms", "total_ms"), "#222222", "event to RF (NMR event → RF card, one way)", 2.2)]
@@ -160,7 +160,7 @@ def main():
                     draw(top, d["event"], d[k], g, colour, label, width, shift)
                 skipped = np.nan_to_num(d["skipped"]) > 0
                 if skipped.any():
-                    top.plot(d["event"][skipped], np.zeros(skipped.sum()), "x", color="#D55E00", ms=9,
+                    top.plot(d["event"][skipped], np.zeros(skipped.sum()), "x", color="#7F7F7F", ms=9,
                              clip_on=False, label="event numbers skipped before")
                 top.set_ylabel(f"ms (mean ± spread of {g} events)")
                 top.set_ylim(bottom=0)

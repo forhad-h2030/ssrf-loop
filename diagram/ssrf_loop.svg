@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="510" viewBox="0 0 1080 510">
+<defs><filter id="shadow" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="1.8" flood-color="#1f2933" flood-opacity="0.12"/></filter>
+<marker id="m7b8494" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7b8494"/></marker>
+<marker id="m56B4E9" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#56B4E9"/></marker>
+<marker id="mCC79A7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#CC79A7"/></marker>
+<marker id="mE69F00" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#E69F00"/></marker>
+<marker id="mD55E00" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#D55E00"/></marker>
+<marker id="m0072B2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0072B2"/></marker>
+<marker id="m009E73" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#009E73"/></marker>
+</defs>
+<rect width="1080" height="510" rx="16" fill="white"/>
+<rect x="165" y="24" width="890" height="232" rx="16" fill="#eef3fb" stroke="#c9d7ee"/>
+<text x="187" y="50" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#41689f" text-anchor="start">NMR COMPUTER</text>
+<rect x="165" y="318" width="890" height="168" rx="16" fill="#eef7f1" stroke="#c6e2cf"/>
+<text x="187" y="344" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#3a7d52" text-anchor="start">RF COMPUTER</text>
+<rect x="200" y="92" width="180" height="64" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="290.0" y="121.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">LabVIEW</text>
+<text x="290.0" y="139.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">SaveData.vi saves the event</text>
+<rect x="470" y="92" width="260" height="64" rx="11" fill="#f6f9fe" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="600.0" y="121.0" font-family="'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="bold" fill="#1f2933" text-anchor="middle">nmr_send_power_profile.py</text>
+<text x="600.0" y="139.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">client, --on-event</text>
+<rect x="830" y="90" width="210" height="68" rx="11" fill="white" stroke="#CC79A7" stroke-width="2.2" filter="url(#shadow)"/>
+<text x="935.0" y="121.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#CC79A7" text-anchor="middle">AI-inferred power profile</text>
+<text x="935.0" y="139.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">make_profile(event), random for now</text>
+<path d="M 400 196 v 36 a 70 8 0 0 0 140 0 v -36" fill="#fafbfc" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<ellipse cx="470" cy="196" rx="70" ry="8" fill="#fafbfc" stroke="#c3cad5" stroke-width="1.2"/>
+<text x="470" y="223" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#1f2933" text-anchor="middle">QCV file</text>
+<path d="M 380 124 L 466 124" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<text x="423" y="115" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2933" text-anchor="middle">TRIG</text>
+<text x="423" y="141" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#5b6470" text-anchor="middle">after the save</text>
+<path d="M 290 156 L 290 214 L 396 214" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<text x="296" y="232" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#5b6470" text-anchor="start">writes the event</text>
+<path d="M 540 214 L 590 214 L 590 160" fill="none" stroke="#56B4E9" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#m56B4E9)"/>
+<text x="549" y="242" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#2f8fc7" text-anchor="start">read NMR event</text>
+<path d="M 730 124 L 826 124" fill="none" stroke="#CC79A7" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#mCC79A7)"/>
+<text x="778" y="113" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#CC79A7" text-anchor="middle">AI inference</text>
+<rect x="840" y="376" width="205" height="68" rx="11" fill="#f5fbf7" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="942.5" y="407.0" font-family="'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="bold" fill="#1f2933" text-anchor="middle">tcp_run_power_profile.py</text>
+<text x="942.5" y="425.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">server or GUI</text>
+<rect x="620" y="376" width="180" height="68" rx="11" fill="white" stroke="#D55E00" stroke-width="2.2" filter="url(#shadow)"/>
+<text x="710.0" y="407.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#D55E00" text-anchor="middle">FM/AM synthesis</text>
+<text x="710.0" y="425.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">profile to FM, AM voltages</text>
+<rect x="395" y="376" width="180" height="68" rx="11" fill="white" stroke="#0072B2" stroke-width="2.2" filter="url(#shadow)"/>
+<text x="485.0" y="407.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#0072B2" text-anchor="middle">card write</text>
+<text x="485.0" y="425.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">NI PCIe-6321</text>
+<rect x="220" y="376" width="125" height="68" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="282.5" y="407.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">MXG N5181A</text>
+<text x="282.5" y="425.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">CW 32.68 MHz</text>
+<path d="M 840 410 L 804 410" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<path d="M 620 410 L 579 410" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<path d="M 395 410 L 349 410" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<text x="370" y="466" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#5b6470" text-anchor="middle">FM + AM in</text>
+<path d="M 965 158 L 965 372" fill="none" stroke="#E69F00" stroke-width="3" stroke-linejoin="round" marker-end="url(#mE69F00)"/>
+<text x="977" y="280" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#c98a00" text-anchor="start">protocol delay</text>
+<text x="977" y="297" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#5b6470" text-anchor="start">profile over TCP</text>
+<path d="M 885 376 L 885 287 L 700 287 L 700 160" fill="none" stroke="#009E73" stroke-width="2.6" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#m009E73)"/>
+<text x="792" y="279" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#009E73" text-anchor="middle">reply</text>
+<text x="792" y="305" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#5b6470" text-anchor="middle">new profile driving, with timing</text>
+<rect x="28" y="252" width="112" height="56" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="84.0" y="285.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">NMR setup</text>
+<path d="M 220 410 L 84 410 L 84 312" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<text x="92" y="430" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#5b6470" text-anchor="start">RF out</text>
+<path d="M 84 252 L 84 124 L 196 124" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<text x="92" y="112" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#5b6470" text-anchor="start">NMR signal</text>
+</svg>
