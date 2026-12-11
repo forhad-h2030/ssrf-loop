@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """NMR computer: send power profiles to rf/tcp_run_power_profile.py on the RF computer, and time them.
     python nmr_send_power_profile.py --on-event --watch QCV_FOLDER    # TRIG here -> profile made from the event -> play
+    python nmr_send_power_profile.py --on-event --mode single --freq-mhz 32.68 --power-dbm 0     # one frequency
+    python nmr_send_power_profile.py --on-event --mode sine --span-khz 100 --periods 2         # sine across a band
     python nmr_send_power_profile.py --triggered --watch QCV_FOLDER   # a random profile armed ahead, TRIG at the RF PC
     python nmr_send_power_profile.py --watch QCV_FOLDER               # no TRIG: a profile per new event in the file
     python nmr_send_power_profile.py --file ../rf/profiles/profile_example.csv   # one given profile now
@@ -532,10 +534,66 @@ def watch(a, rng):
 
 # ---- on-event mode: TRIG -> read the event -> make its profile -> play
 
+MODES = ("random", "single", "sine")
+
+
+def mode_problem(a):
+    """Why these mode settings cannot be played (None if they can): inside the band, and never above --max-dbm."""
+    if a.mode not in MODES:
+        return f"unknown mode {a.mode!r} (one of {', '.join(MODES)})"
+    if a.mode != "random" and a.power_dbm > a.max_dbm + 1e-9:
+        return f"power {a.power_dbm:g} dBm is above the limit of {a.max_dbm:g} dBm"
+    lo, hi = CENTER_MHZ - HALF_SPAN_KHZ / 1e3, CENTER_MHZ + HALF_SPAN_KHZ / 1e3
+    half = a.span_khz / 2e3 if a.mode == "sine" else 0.0
+    if a.mode != "random" and not (lo - 1e-9 <= a.freq_mhz - half and a.freq_mhz + half <= hi + 1e-9):
+        return f"{a.freq_mhz - half:.4f} to {a.freq_mhz + half:.4f} MHz is outside {lo:.3f} to {hi:.3f} MHz"
+    if a.mode == "sine" and (a.span_khz <= 0 or a.periods <= 0):
+        return "span and periods must be above 0"
+    return None
+
+
+def mode_text(a):
+    if a.mode == "single":
+        return f"single frequency {a.freq_mhz:.4f} MHz at {a.power_dbm:g} dBm"
+    if a.mode == "sine":
+        return (f"sinusoidal: {a.freq_mhz:.4f} MHz +/- {a.span_khz / 2:g} kHz, {a.periods:g} periods, "
+                f"peak {a.power_dbm:g} dBm")
+    return f"random (blocks of bins, {a.max_dbm - a.depth:g} to {a.max_dbm:g} dBm)"
+
+
 def make_profile(event, rng, a):
-    """The profile for this event. For now random; later made from the event's information.
+    """The profile for this event, by --mode (random for now; later made from the event's information).
     event: file, number, time_s (unix), header (the 27 header numbers), points. Returns (freq_mhz, power_mw)."""
+    if a.mode == "single":  # every bin at the same frequency: all the power there
+        return np.full(a.bins, a.freq_mhz), np.full(a.bins, 10 ** (a.power_dbm / 10))
+    if a.mode == "sine":  # power in mW as a sine across the band, from 10% of the peak up to the peak
+        step = a.span_khz / a.bins
+        freq = a.freq_mhz + (np.arange(a.bins) - (a.bins - 1) / 2) * step / 1e3
+        x = np.arange(a.bins) / (a.bins - 1)
+        s = (1 + np.sin(2 * np.pi * a.periods * x - np.pi / 2)) / 2
+        return freq, 10 ** (a.power_dbm / 10) * (0.1 + 0.9 * s)
     return random_profile(rng, a.bins, a.max_dbm, a.depth)
+
+
+def read_commands(a, stop):
+    """Started by nmr_gui.py: each line of our input is a JSON mode change; the input closing stops us (RF off)."""
+    for line in sys.stdin:
+        try:
+            change = json.loads(line)
+        except ValueError:
+            continue
+        new = argparse.Namespace(**vars(a))
+        for k in ("mode", "freq_mhz", "power_dbm", "span_khz", "periods"):
+            if k in change:
+                setattr(new, k, change[k] if k == "mode" else float(change[k]))
+        problem = mode_problem(new)
+        if problem:
+            print(f"mode not changed: {problem}")
+            continue
+        for k in ("mode", "freq_mhz", "power_dbm", "span_khz", "periods"):
+            setattr(a, k, getattr(new, k))
+        print(f"profile mode from the next event: {mode_text(a)}")
+    stop.set()
 
 
 def on_event_mode(a, rng):
@@ -557,11 +615,15 @@ def on_event_mode(a, rng):
     clock_check.measure()
     gui = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if a.gui_port else None  # no GUI listening: just dropped
     stop = threading.Event()
-    if a.stop_on_stdin_close:  # started by nmr_gui.py: it closes our input to stop us (RF off, as with Ctrl+C)
-        threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
+    problem = mode_problem(a)
+    if problem:
+        raise SystemExit(f"--mode: {problem}")
+    if a.stop_on_stdin_close:  # started by nmr_gui.py: mode changes come in on our input; it closing stops us
+        threading.Thread(target=read_commands, args=(a, stop), daemon=True).start()
     print(f"on-event mode: TRIG on 127.0.0.1:{a.listen_port} -> read NMR event -> make profile -> protocol -> FM/AM synthesis"
           f" -> card write on "
           f"{a.host}:{a.port} (Ctrl+C: RF off). Timing: {log_path}")
+    print(f"profile mode: {'the file ' + a.file if fixed else mode_text(a)}")
     played, last_t, last_number = 0, None, None
     read_parts = []  # (find, io, parse) per event: printed as medians at the end
     with open(log_path, "w", newline="") as f:
@@ -671,6 +733,7 @@ def on_event_mode(a, rng):
                         gui.sendto(json.dumps({
                             "event": ev["number"], "time": clock(t), "file": ev["file"], "how": how,
                             "done_s": ev.get("time_s"),  # when LabVIEW saved the event (its own clock)
+                            "mode": mode_text(a),
                             "skipped": skipped, "since": t - last_t if since else None,
                             "points": [round(v, 4) for v in ev["points"]],
                             "freq_mhz": [round(float(v), 6) for v in freq],
@@ -706,6 +769,12 @@ def main():
                    "with --triggered: only read each event's number from the newest QCV file there")
     p.add_argument("--on-event", action="store_true",
                    help="LabVIEW's TRIG comes here: read the event, make its profile, play it (needs --watch)")
+    p.add_argument("--mode", choices=MODES, default="random",
+                   help="with --on-event: random (default), single (one frequency), sine (power as a sine across a band)")
+    p.add_argument("--freq-mhz", type=float, default=CENTER_MHZ, help=f"single: the frequency; sine: the center (default {CENTER_MHZ})")
+    p.add_argument("--power-dbm", type=float, default=MAX_DBM, help=f"single and sine: the (peak) power (default {MAX_DBM:g})")
+    p.add_argument("--span-khz", type=float, default=100.0, help="sine: the band, kHz (default 100)")
+    p.add_argument("--periods", type=float, default=2.0, help="sine: full periods across the band (default 2)")
     p.add_argument("--gui-port", type=int, default=GUI_PORT,
                    help=f"with --on-event: send each event to nmr_gui.py on this port (default {GUI_PORT}; 0: no)")
     p.add_argument("--stop-on-stdin-close", action="store_true", help="stop (RF off) when the input closes (nmr_gui.py)")

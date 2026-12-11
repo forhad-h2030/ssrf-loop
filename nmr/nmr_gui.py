@@ -34,6 +34,8 @@ HERE = Path(__file__).resolve().parent
 CLIENT = HERE / "nmr_send_power_profile.py"
 SETTINGS = HERE / "data" / "nmr_gui.json"
 COLOUR = {k: c for k, _, c, *_ in STEPS}
+MODE_NAMES = {"random": "random", "single": "single frequency", "sine": "sinusoidal"}  # client's name: shown name
+USES = {"random": (), "single": ("freq_mhz", "power_dbm"), "sine": ("freq_mhz", "power_dbm", "span_khz", "periods")}
 NAME = {"read": "read NMR event", "make": "make profile", "network": "protocol delay", "build": "FM/AM synthesis",
         "rf": "card write", "back": "reply", "total": "event to RF"}
 ON_COLOUR = "#1e8c4e"
@@ -73,6 +75,26 @@ class App:
         box.bind("<Return>", lambda e: self.regroup())
         box.bind("<FocusOut>", lambda e: self.regroup())
         ttk.Label(bar, text="events").pack(side="left")
+        row2 = ttk.Frame(root, padding=(10, 0, 10, 6))
+        row2.pack(fill="x")
+        ttk.Label(row2, text="power profile").pack(side="left")
+        self.mode = tk.StringVar(value=s.get("mode", "random"))
+        mode_box = ttk.Combobox(row2, textvariable=self.mode, values=list(MODE_NAMES.values()), state="readonly",
+                                width=16, font=("TkDefaultFont", 12))
+        mode_box.pack(side="left", padx=(4, 12))
+        mode_box.bind("<<ComboboxSelected>>", lambda e: self.mode_fields())
+        if self.mode.get() in MODE_NAMES:
+            self.mode.set(MODE_NAMES[self.mode.get()])
+        self.fields = {}
+        for key, label, default, width in (("freq_mhz", "frequency MHz", 32.68, 9), ("power_dbm", "power dBm", 1.0, 5),
+                                           ("span_khz", "span kHz", 100.0, 6), ("periods", "periods", 2.0, 4)):
+            ttk.Label(row2, text=label).pack(side="left")
+            var = tk.StringVar(value=str(s.get(key, default)))
+            entry = ttk.Entry(row2, textvariable=var, width=width, font=("TkDefaultFont", 12))
+            entry.pack(side="left", padx=(4, 12))
+            self.fields[key] = (var, entry)
+        ttk.Button(row2, text="Apply", command=self.apply_mode).pack(side="left")
+        self.mode_fields()
         self.status = ttk.Label(root, text=f"waiting for events on port {GUI_PORT}", padding=(12, 2),
                                 font=("TkDefaultFont", 13))
         self.status.pack(fill="x")
@@ -120,8 +142,10 @@ class App:
     def save_settings(self):
         try:
             SETTINGS.parent.mkdir(exist_ok=True)
-            SETTINGS.write_text(json.dumps({"folder": self.folder.get(), "every": self.every_n(),
-                                            "group": self.group_n()}))
+            settings = {"folder": self.folder.get(), "every": self.every_n(), "group": self.group_n(),
+                        "mode": self.mode_key()}
+            settings.update({k: var.get() for k, (var, _) in self.fields.items()})
+            SETTINGS.write_text(json.dumps(settings))
         except OSError:
             pass
 
@@ -142,6 +166,43 @@ class App:
         if self.newest is not None:
             self.redraw()
 
+    def mode_key(self):
+        shown = self.mode.get()
+        return next((k for k, v in MODE_NAMES.items() if v == shown), "random")
+
+    def mode_fields(self):
+        """Only the fields the chosen mode uses can be edited."""
+        used = USES[self.mode_key()]
+        for key, (_, entry) in self.fields.items():
+            entry.state(["!disabled"] if key in used else ["disabled"])
+
+    def mode_settings(self):
+        """The chosen mode and its numbers, or a message about the first field that is not a number."""
+        out = {"mode": self.mode_key()}
+        for key in USES[out["mode"]]:
+            text = self.fields[key][0].get().strip()
+            try:
+                out[key] = float(text)
+            except ValueError:
+                return None, f"{key.replace('_', ' ')}: {text!r} is not a number"
+        return out, None
+
+    def apply_mode(self):
+        """Send the mode to the running client (it checks it and says so); otherwise it is used at the next start."""
+        settings, problem = self.mode_settings()
+        if problem:
+            self.status.config(text=problem)
+            return
+        self.save_settings()
+        if self.proc is None:
+            self.status.config(text=f"{MODE_NAMES[settings['mode']]}: used when the client starts")
+            return
+        try:
+            self.proc.stdin.write((json.dumps(settings) + "\n").encode())
+            self.proc.stdin.flush()
+        except OSError:
+            self.status.config(text="the client did not take it: is it still running?")
+
     def pick_folder(self):
         d = filedialog.askdirectory(initialdir=self.folder.get() or str(Path.home()))
         if d:
@@ -155,6 +216,10 @@ class App:
             self.stop_client()
 
     def start_client(self):
+        settings, problem = self.mode_settings()
+        if problem:
+            self.status.config(text=problem)
+            return
         folder = self.folder.get().strip()
         if folder and not Path(folder).is_dir():
             self.status.config(text=f"no folder {folder}: clear the field to run without one")
@@ -163,7 +228,8 @@ class App:
         self.clear()  # a new run starts with empty plots
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.proc = subprocess.Popen(
-            [sys.executable, "-u", str(CLIENT), "--on-event", "--stop-on-stdin-close"] + (["--watch", folder] if folder else []),
+            [sys.executable, "-u", str(CLIENT), "--on-event", "--stop-on-stdin-close"] + (["--watch", folder] if folder else [])
+            + [f"--{k.replace('_', '-')}={v}" for k, v in settings.items()],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(HERE),
             creationflags=flags)
         threading.Thread(target=self.read_output, args=(self.proc,), daemon=True).start()
@@ -274,10 +340,14 @@ class App:
         floor = min(np.floor(d.min() / 5) * 5, -15)
         ax.bar(f, d - floor, bottom=floor, width=0.0022, color=COLOUR["make"], edgecolor="white", linewidth=0.5)
         ax.set_ylim(floor, max(2, np.ceil(d.max()) + 1))
+        if f.max() - f.min() < 0.01:  # one frequency (or nearly): a window around it, not a zoom into one bar
+            ax.set_xlim(f.mean() - 0.025, f.mean() + 0.025)
         self.hover[ax] = (f, d, [f"{fi:.4f} MHz\n{di:.2f} dBm  ({10 ** (di / 10):.3f} mW)" for fi, di in zip(f, d)])
         ax.set_xlabel("frequency (MHz)")
         ax.set_ylabel("power (dBm)")
-        ax.set_title(f"power profile sent: {len(f)} bins, max {d.max():.1f} dBm")
+        mode = ev.get("mode") or ""
+        mode = next((n for n in ("single frequency", "sinusoidal", "random") if mode.startswith(n[:6])), "")
+        ax.set_title(f"power profile sent{', ' + mode if mode else ''}: max {d.max():.1f} dBm")
         ax.grid(alpha=0.3)
         # the timing so far
         ax = self.ax_hist
