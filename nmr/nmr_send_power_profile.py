@@ -9,7 +9,8 @@
 --on-event: SendRFTrigger.vi sends TRIG to 127.0.0.1:11112; each completed event gets a profile from make_profile().
   If TRIG comes with the event's numbers (TRIG,<27 header numbers>,<points>), the file is not read.
 --triggered: the next profile is armed on the RF computer; LabVIEW's TRIG plays it, then the next one is armed.
---watch: the folder the NMR program writes its QCV*.csv files to (the newest one is followed).
+--watch: the folder the NMR program writes its QCV*.csv files to (the newest one is followed). With --on-event it is
+  only needed if SendRFTrigger.vi sends TRIG without the event's numbers.
 Times per event go to data/ (plot: nmr_timing_monitor.py). Ctrl+C: RF off.
 Random profile: 20 bins, 2.7 kHz apart, in 1-3 blocks within 32.68 MHz +/- 190 kHz, each -14 to +1 dBm.
 The RF computer must play them as sent: tcp_run_power_profile.py --absolute --max-dbm 1 --fixed-cw 1
@@ -538,11 +539,9 @@ def make_profile(event, rng, a):
 
 
 def on_event_mode(a, rng):
-    if not a.watch:
-        raise SystemExit("--on-event needs --watch FOLDER: where the QCV files are")
     if os.name == "nt":  # Windows wakes waiting threads only every 15.6 ms otherwise
         ctypes.windll.winmm.timeBeginPeriod(1)
-    reader = EventReader(a.watch)
+    reader = EventReader(a.watch) if a.watch else None  # only for a TRIG that comes without the event's numbers
     fixed = fixed_profile(a)
     log_path = Path(a.timing_csv or DATA_DIR / f"rf_event_timing_{datetime.now():%Y%m%d_%H%M%S}.csv")
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -599,9 +598,12 @@ def on_event_mode(a, rng):
                     ev_tcp = event_from_numbers(body)
                     cost, tries = {"find": 0.0, "io": 0.0, "parse": (time.perf_counter() - t0) * 1e3}, 0
                     if ev_tcp is None:
-                        print("the numbers with TRIG are not one whole event: reading the file instead")
+                        print("the numbers with TRIG are not one whole event"
+                              + (": reading the file instead" if reader else ""))
                 if ev_tcp is not None:
                     events = [ev_tcp]
+                elif reader is None:  # no numbers and no QCV folder to read them from
+                    events, cost, tries = [], {"find": 0.0, "io": 0.0, "parse": 0.0}, 0
                 else:  # TRIG alone: the event is read from the file
                     events, t_end, tries = reader.poll(find=False), t_trig + 0.05, 1  # the file it follows: no listing
                     cost = dict(reader.cost)
@@ -612,7 +614,8 @@ def on_event_mode(a, rng):
                             cost[k] += reader.cost.get(k, 0.0)
                 t_read = time.perf_counter()
                 if not events:
-                    print(f"{clock(t)} TRIG but no new event in the file: nothing sent")
+                    print(f"{clock(t)} TRIG " + ("but no new event in the file" if reader else
+                                                 "without the event's numbers (and no --watch folder)") + ": nothing sent")
                     out.writerow([clock(t), "", f"{(t_read - t_trig) * 1e3:.2f}", f"{cost['find']:.2f}",
                                   f"{cost['io']:.2f}", f"{cost['parse']:.2f}", tries] + [""] * 6 + ["no event"]
                                  + [""] * 9 + ["nothing sent"])

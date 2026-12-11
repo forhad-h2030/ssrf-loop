@@ -53,13 +53,14 @@ class App:
 
         bar = ttk.Frame(root, padding=(10, 8))
         bar.pack(fill="x")
-        ttk.Label(bar, text="QCV folder").pack(side="left")
+        ttk.Label(bar, text="QCV folder (optional)").pack(side="left")
         self.folder = tk.StringVar(value=s.get("folder", ""))
         ttk.Entry(bar, textvariable=self.folder, width=46, font=("TkDefaultFont", 12)).pack(side="left", padx=4)
         ttk.Button(bar, text="...", width=3, command=self.pick_folder).pack(side="left")
         self.run_btn = tk.Button(bar, text="Start client", width=14, command=self.toggle, relief="raised",
                                  font=("TkDefaultFont", 13, "bold"), padx=8, pady=5)
-        self.run_btn.pack(side="left", padx=12)
+        self.run_btn.pack(side="left", padx=(12, 4))
+        ttk.Button(bar, text="Clear", command=self.clear).pack(side="left", padx=(0, 12))
         ttk.Label(bar, text="redraw every").pack(side="left")
         self.every = tk.IntVar(value=int(s.get("every", 1)))
         ttk.Spinbox(bar, from_=1, to=50, width=4, textvariable=self.every, font=("TkDefaultFont", 12)).pack(side="left", padx=4)
@@ -155,13 +156,14 @@ class App:
 
     def start_client(self):
         folder = self.folder.get().strip()
-        if not folder or not Path(folder).is_dir():
-            self.status.config(text="choose the folder the NMR program writes its QCV files to")
+        if folder and not Path(folder).is_dir():
+            self.status.config(text=f"no folder {folder}: clear the field to run without one")
             return
         self.save_settings()
+        self.clear()  # a new run starts with empty plots
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.proc = subprocess.Popen(
-            [sys.executable, "-u", str(CLIENT), "--on-event", "--watch", folder, "--stop-on-stdin-close"],
+            [sys.executable, "-u", str(CLIENT), "--on-event", "--stop-on-stdin-close"] + (["--watch", folder] if folder else []),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(HERE),
             creationflags=flags)
         threading.Thread(target=self.read_output, args=(self.proc,), daemon=True).start()
@@ -225,9 +227,25 @@ class App:
         self.root.after(50, self.tick)
 
     # ---- drawing
+    def clear(self):
+        """Forget the events shown so far: empty plots until the next event (the client's CSV keeps them all)."""
+        self.events.clear()
+        self.newest, self.since_draw, self.tip, self.hover = None, 0, None, {}
+        self.event_line.set_data([], [])
+        self.ax_event.set_title("")
+        for ax in (self.ax_profile, self.ax_hist, self.ax_cycle):
+            ax.cla()
+            ax.grid(alpha=0.3)
+        self.status.config(text="cleared: waiting for the next event" if self.proc else "cleared")
+        self.draw_empty()
+
     def draw_empty(self):
-        self.ax_hist.set_xlabel("event number")
-        self.ax_hist.set_ylabel("ms (mean ± spread)")
+        self.ax_profile.set_xlabel("frequency (MHz)")
+        self.ax_profile.set_ylabel("power (dBm)")
+        self.ax_hist.set_ylabel("ms")
+        self.ax_hist.tick_params(labelbottom=False)
+        self.ax_cycle.set_xlabel("event number")
+        self.ax_cycle.set_ylabel("s between\nevents")
         self.canvas.draw_idle()
 
     def redraw(self):

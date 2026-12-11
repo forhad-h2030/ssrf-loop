@@ -37,8 +37,8 @@ cp lab_settings_example.py lab_settings.py     # then put your lab's addresses i
 
 1. **RF computer:** `cd rf && python gui_run_power_profile.py`, then press **Trigger server**
    (or without the GUI: `python tcp_run_power_profile.py --absolute --max-dbm 1 --fixed-cw 1`).
-2. **NMR computer:** `cd nmr && python nmr_gui.py`, choose the QCV folder, press **Start client**
-   (or without the GUI: `python nmr_send_power_profile.py --on-event --watch <QCV folder>`).
+2. **NMR computer:** `cd nmr && python nmr_gui.py`, press **Start client**
+   (or without the GUI: `python nmr_send_power_profile.py --on-event`).
 3. **LabVIEW:** SendRFTrigger.vi set to `127.0.0.1`, port `11112`; RF-Soft-Trigger on.
 
 Stop: the client button in the NMR GUI, or Ctrl+C on the client (RF off), then the Trigger server button.
