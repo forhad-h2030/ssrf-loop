@@ -19,7 +19,7 @@ input (level). A new profile is written into the running card, so the RF never s
 | `model/` | any, then RF computer | `power_model.py` (the network, load and predict), `train_dummy_model.py`; the trained `power_model.pth` is copied by hand, not in git |
 | `profile_modes.py` | RF computer | random, single frequency and sinusoidal profiles |
 | `labview/` | NMR computer | the trigger VI and how it is wired |
-| `nmr/` | NMR computer | the older path: `nmr_send_power_profile.py` (client), `nmr_gui.py` (its window), `nmr_timing_monitor.py` |
+| `nmr/` | NMR computer | older path, profile made on the NMR computer: `nmr_send_power_profile.py` (client), `nmr_gui.py` (its window), `nmr_timing_monitor.py` |
 | `PyComm/` | both | line-based TCP helpers |
 | `tools/` | either | `inference_benchmark.py`: how fast a computer runs a model of a given size |
 
@@ -33,8 +33,7 @@ cp lab_settings_example.py lab_settings.py     # then put your lab's addresses i
 
 - RF computer: Python 3 with `numpy pyvisa nidaqmx PyQt6 pyqtgraph pyserial` (NI-DAQmx and NI-VISA drivers
   installed), and `torch` (CPU) for the AI model.
-- NMR computer: nothing for the loop itself (LabVIEW only). For the older path: Python 3 with `numpy matplotlib`.
-- Update later with `git pull`. Run data goes to `data/` next to the scripts and is not in git.
+- NMR computer: nothing for the loop itself (LabVIEW only). For the scripts in `nmr/`: Python 3 with `numpy matplotlib`.
 
 ## The AI model
 
@@ -71,36 +70,8 @@ The window shows four panels, each with its own **show** box:
 | timing | each step's time per event, and the time between events, as mean ± spread over N events |
 | tinySA | the spectrum: centre, span, points, RBW, average, instant / max hold / min hold, save CSV |
 
-With the NMR event and timing panels both hidden, the server sends no results: it only plays. **details** opens the bin
-table, time per bin and the server's messages; it opens by itself when something goes wrong. The status line shows the
-events played, and in amber any event not played and why.
-
-The tinySA is read by `rf/tools/tinysa_sweeps.py`, a program of its own at low priority, and the server runs at a
-higher priority, so the tinySA and the window's drawing never delay the loop. If the tinySA cannot be opened, the
-panel says so in red, with what to do. Close any other tinySA window first: only one program can use its port.
-
-## Timing (one line per event in the server's messages)
-
-| step | from → to |
-|---|---|
-| read event | LabVIEW's message at the RF computer → its numbers read |
-| make profile | the AI-inferred power profile, or the random, single or sinusoidal one |
-| FM/AM synthesis | profile → the card's FM and AM voltage samples |
-| card write | samples written into the running card |
-| **event to RF** | LabVIEW's message at the RF computer → the card has the new profile |
-
-Not included: LabVIEW's time before it sends, the network from the NMR computer (about 0.3 ms on the lab network),
-and the samples already queued in the card (up to about 5 ms) before the new profile reaches its output.
-
-## The older path (NMR client)
-
-The profile can also be made on the NMR computer: SendRFTrigger.vi to `127.0.0.1`, port `11112`, and on the NMR
-computer `cd nmr && python nmr_gui.py`, **Start client** (or `python nmr_send_power_profile.py --on-event`). The RF
-computer runs the Trigger server as above; it plays the profiles the client sends.
-
 ## Safety
 
 No bin goes above the level set in the RF GUI. Up to 3 dBm is allowed directly; above that, up to 10 dBm, only after
-ticking **Expert** and confirming, and only with the tinySA protected by its pad (20 dB or more) and everything else on
-the RF output able to take the power. These limits are for testing: for production, adjust them to what the setup
+ticking **Expert** and confirming. These limits are for testing: for production, adjust them to what the setup
 needs, and only after proper attenuation is in place.
