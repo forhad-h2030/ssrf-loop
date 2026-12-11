@@ -23,7 +23,7 @@ RF never stops. No bin goes above +1 dBm.
 ## Setup (both computers)
 
 ```
-git clone <this repository> ssrf-loop
+git clone https://github.com/forhad-h2030/ssrf-loop.git
 cd ssrf-loop
 cp lab_settings_example.py lab_settings.py     # then put your lab's addresses in it
 ```
