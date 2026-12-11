@@ -314,8 +314,17 @@ class App:
         self.ax_cycle.set_ylabel("s between\nevents")
         self.canvas.draw_idle()
 
+    def drop_tip(self):
+        """Take the hover box off its plot (the NMR event plot is not cleared on redraw, so it must go by hand)."""
+        if self.tip is not None:
+            try:
+                self.tip.remove()
+            except (ValueError, AttributeError, NotImplementedError):
+                pass  # its axes were already cleared
+            self.tip = None
+
     def redraw(self):
-        self.tip = None  # cleared with its axes below
+        self.drop_tip()
         self.hover = {}
         ev = self.newest
         st = ev["steps"]
@@ -416,12 +425,7 @@ class App:
                     best = (ax, hx[i], hy[i], texts[i])
         if best is None and self.tip is None:
             return
-        if self.tip is not None:
-            try:
-                self.tip.remove()
-            except (ValueError, AttributeError):
-                pass
-            self.tip = None
+        self.drop_tip()
         if best is not None:
             ax, bx, by, text = best
             right = ax.transData.transform((bx, by))[0] > ax.bbox.x0 + 0.7 * ax.bbox.width  # near the right edge

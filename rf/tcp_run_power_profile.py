@@ -65,7 +65,7 @@ except ImportError:
 from PyComm.Tcp import ReceiveLineStop, SendLines  # noqa: E402
 from mxg_driver import MxgDriver
 from rf_calibration import load_calibration
-from rf_profile import BinTiming, DriveError, Profile, build_waveforms, profile_to_drive
+from rf_profile import ROUNDING_DB, BinTiming, DriveError, Profile, build_waveforms, profile_to_drive
 from run_log import DATA_DIR, log_event, new_run_id, run_fields
 
 PORT = 11111
@@ -145,11 +145,12 @@ def at_fixed_cw(drive, cw_dbm, calibration):
     """The same drive with the MXG at cw_dbm and every bin's level made by the AM alone (from the measured AM curve)."""
     rel = drive.power_dbm - cw_dbm
     floor = calibration.am_curve_db[0]
-    if rel.max() > 1e-9:
+    if rel.max() > ROUNDING_DB:
         raise Refused(f"a bin ({drive.power_dbm.max():.2f} dBm) is above the fixed CW level {cw_dbm:g} dBm")
     if rel.min() < floor:
         raise Refused(f"a bin ({drive.power_dbm.min():.2f} dBm) is more than {-floor:.1f} dB below the fixed CW level "
                       f"{cw_dbm:g} dBm: deeper than the AM can go")
+    rel = np.minimum(rel, 0.0)  # a bin at the CW level (only rounded above it) plays at it
     am = np.interp(rel, calibration.am_curve_db, calibration.am_curve_volts)
     return replace(drive, am_volts=am, cw_dbm=float(cw_dbm))
 

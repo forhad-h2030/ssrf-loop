@@ -32,6 +32,9 @@ def profile_path(name):
     return PROFILES_DIR / p if p.parent == Path(".") else p
 
 
+ROUNDING_DB = 1e-3  # allowance at the power limits: powers come as text in mW, rounded to 6 digits
+
+
 class DriveError(ValueError):
     """A profile or setting that cannot be driven; the message says why and what to change."""
 
@@ -183,8 +186,9 @@ def profile_to_drive(profile, timing, setup, calibration):
     if timing.keep_average:  # level x own share of the pass = profile power x 1/N
         dbm = dbm + 10 * np.log10(counts.sum() / len(freq) / counts)
         notes.append("keep average: levels set to " + ", ".join(f"{d:.2f}" for d in dbm) + " dBm")
-    if dbm.max() > setup.max_dbm:
+    if dbm.max() > setup.max_dbm + ROUNDING_DB:
         raise DriveError(f"a bin ({dbm.max():.2f} dBm) is above the {setup.max_dbm:g} dBm limit")
+    dbm = np.minimum(dbm, setup.max_dbm)  # a bin at the limit (only rounded above it) plays at the limit
     fm = fm_volts(freq, setup, calibration)
     am, cw_dbm, am_notes = am_volts(dbm, calibration)
     notes += am_notes

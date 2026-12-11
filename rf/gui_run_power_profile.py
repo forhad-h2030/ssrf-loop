@@ -153,7 +153,9 @@ def bin_steps(freq_mhz, values):
     """Step line: each bin a flat segment over its own width, in frequency order; a gap between bins breaks the line."""
     order = np.argsort(freq_mhz)
     f, y = np.asarray(freq_mhz)[order], np.asarray(values)[order]
-    half = (np.diff(f).min() / 2) if len(f) > 1 else 0.001
+    gaps = np.diff(f)
+    gaps = gaps[gaps > 1e-9]  # bins at the same frequency (a single frequency profile) have no gap between them
+    half = gaps.min() / 2 if len(gaps) else 0.001
     xs, ys = [], []
     for i in range(len(f)):
         if i and f[i] - f[i - 1] > 3 * half:
