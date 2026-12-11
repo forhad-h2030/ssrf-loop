@@ -33,7 +33,12 @@ try:
     import lab_settings as lab  # this lab's addresses (not in git)
 except ImportError:
     import lab_settings_example as lab
-from PyComm.Tcp import ReceiveLines, SendLine  # noqa: E402
+from PyComm.Tcp import ReceiveLines  # noqa: E402
+
+
+def SendLine(soc, text):
+    """Like PyComm's SendLine, but with sendall: a long profile message is never cut short."""
+    soc.sendall((text + "\n").encode("utf-8"))
 
 RF_COMPUTER = lab.RF_COMPUTER  # the RF computer
 PORT = 11111
@@ -130,7 +135,7 @@ def send(lines, host=RF_COMPUTER, port=PORT, timeout=10.0):
 
 class Link:
     """One connection to the RF computer, kept open for message after message (no connection to open per event).
-    The message goes out in one PyComm SendLine (its lines joined, EOT last), the answer comes back with ReceiveLines.
+    The message goes out in one sendall (its lines joined, EOT last), the answer comes back with ReceiveLines.
     If the connection has dropped, it is opened again and the message sent once more."""
 
     def __init__(self, host=RF_COMPUTER, port=PORT):
@@ -548,10 +553,16 @@ def on_event_mode(a, rng):
                     continue
                 with soc:
                     soc.settimeout(0.5)
-                    try:
-                        line = soc.recv(256)
+                    line = b""
+                    try:  # TCP may split the message: read up to the end of the line (or until LabVIEW closes)
+                        while b"\n" not in line and len(line) < 256:
+                            data = soc.recv(256)
+                            if not data:
+                                break
+                            line += data
                     except OSError:
-                        continue
+                        if not line:
+                            continue
                 t_trig = time.perf_counter()
                 if not line.strip().upper().startswith(b"TRIG"):
                     print(f"not a trigger: {line[:40]!r}")
