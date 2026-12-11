@@ -667,6 +667,7 @@ def on_event_mode(a, rng):
                     try:
                         gui.sendto(json.dumps({
                             "event": ev["number"], "time": clock(t), "file": ev["file"], "how": how,
+                            "done_s": ev.get("time_s"),  # when LabVIEW saved the event (its own clock)
                             "skipped": skipped, "since": t - last_t if since else None,
                             "points": [round(v, 4) for v in ev["points"]],
                             "freq_mhz": [round(float(v), 6) for v in freq],

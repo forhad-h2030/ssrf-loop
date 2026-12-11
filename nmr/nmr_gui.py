@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+from datetime import datetime
 from collections import deque
 from pathlib import Path
 from tkinter import filedialog, font, ttk
@@ -76,11 +77,12 @@ class App:
         self.status.pack(fill="x")
 
         self.fig = Figure(figsize=(12, 8), dpi=90)
-        grid = self.fig.add_gridspec(2, 2, height_ratios=[2, 2.6], hspace=0.35, wspace=0.2,
+        grid = self.fig.add_gridspec(3, 2, height_ratios=[2, 2.3, 0.9], hspace=0.55, wspace=0.2,
                                      left=0.07, right=0.98, top=0.94, bottom=0.08)
         self.ax_event = self.fig.add_subplot(grid[0, 0])
         self.ax_profile = self.fig.add_subplot(grid[0, 1])
         self.ax_hist = self.fig.add_subplot(grid[1, :])
+        self.ax_cycle = self.fig.add_subplot(grid[2, :], sharex=self.ax_hist)
         self.event_line, = self.ax_event.plot([], [], color="#222222", lw=1.2)
         self.ax_event.set_xlabel("point")
         self.ax_event.set_ylabel("NMR signal")
@@ -202,7 +204,7 @@ class App:
                 ev = json.loads(data.decode())
             except ValueError:
                 continue
-            self.events.append((ev["event"], ev["steps"], ev.get("how")))
+            self.events.append((ev["event"], ev["steps"], ev.get("how"), ev.get("done_s")))
             self.newest, got = ev, got + 1
         self.since_draw += got
         if self.newest is not None and self.since_draw >= self.every_n():
@@ -244,7 +246,9 @@ class App:
                                      [f"point {i}\n{v:.4f}" for i, v in enumerate(pts)])
         self.ax_event.relim()
         self.ax_event.autoscale_view()
-        self.ax_event.set_title(f"NMR event {ev['event']}  ({ev['time']}, from {ev['file']})")
+        done = ev.get("done_s")
+        done = datetime.fromtimestamp(done).strftime("%H:%M:%S.%f")[:-3] if done else ev["time"]
+        self.ax_event.set_title(f"NMR event {ev['event']}, completed {done}")
         # the profile sent
         ax = self.ax_profile
         ax.cla()
@@ -272,15 +276,28 @@ class App:
             ax.legend(loc="upper left", ncol=4, frameon=False)
             ax.set_ylim(0, ax.get_ylim()[1] * 1.35)  # room for the legend
             ax.set_title(f"timing so far: each marker the mean ± spread of {g} events ({len(rows)} events)")
+        ax.set_ylabel("ms")
+        ax.grid(alpha=0.3)
+        ax.tick_params(labelbottom=False)
+        # how long each NMR event takes: completion to completion, by LabVIEW's own clock
+        ax = self.ax_cycle
+        ax.cla()
+        every = sorted((e[0], e[3]) for e in self.events if e[3])
+        if len(every) >= 3:
+            n = np.array([e[0] for e in every], float)
+            t = np.array([e[1] for e in every], float)
+            dt = np.where(np.diff(n) == 1, np.diff(t), np.nan)  # only from one event to the next one
+            draw(ax, n[1:], dt, self.group_n(), "#555555", "time between events", 1.4)
+            self.add_group_hover(ax, n[1:], dt, self.group_n(), 0.0, "NMR event to event", unit="s", digits=3)
         ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         ax.set_xlabel("event number")
-        ax.set_ylabel("ms")
+        ax.set_ylabel("s between\nevents")
         ax.grid(alpha=0.3)
         if self.mouse is not None:  # the mouse still rests on a marker: show it again for the new data
             self.on_move(self.mouse)
         self.canvas.draw_idle()
 
-    def add_group_hover(self, ax, x, v, g, shift, name):
+    def add_group_hover(self, ax, x, v, g, shift, name, unit="ms", digits=2):
         """The same groups as draw(): for each marker, which events it covers and its mean and spread."""
         hx, hy, texts = self.hover.get(ax, ([], [], []))
         hx, hy = list(hx), list(hy)
@@ -292,7 +309,8 @@ class App:
             hx.append(np.mean(x[i:i + g]) + shift * g)
             hy.append(ok.mean())
             texts.append(f"{name}\nevents {int(x[i])} to {int(x[min(i + g, len(x)) - 1])}\n"
-                         f"mean {ok.mean():.2f} ms, spread {ok.std(ddof=1):.2f}\nmax {ok.max():.2f} ms")
+                         f"mean {ok.mean():.{digits}f} {unit}, spread {ok.std(ddof=1):.{digits}f}\n"
+                         f"max {ok.max():.{digits}f} {unit}")
         self.hover[ax] = (np.array(hx), np.array(hy), texts)
 
     def on_move(self, event):
