@@ -17,12 +17,14 @@ The RF computer must play them as sent: tcp_run_power_profile.py --absolute --ma
 import argparse
 import ctypes
 import csv
+import json
 import os
 import re
 import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +45,7 @@ def SendLine(soc, text):
 
 RF_COMPUTER = lab.RF_COMPUTER  # the RF computer
 PORT = 11111
+GUI_PORT = 11113  # with --on-event: each event, its profile and times go here (nmr_gui.py), after the RF answer
 EVENT_PORT = 11112  # --on-event: LabVIEW's TRIG comes here, on this computer
 CENTER_MHZ = 32.68
 HALF_SPAN_KHZ = 190.0  # the RF side drives 32.68 MHz +/- 200 kHz; stay a little inside
@@ -553,6 +556,10 @@ def on_event_mode(a, rng):
     listener.settimeout(0.5)  # Ctrl+C works on Windows
     link, clock_check = Link(a.host, a.port), ClockCheck(a.host, a.port)
     clock_check.measure()
+    gui = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if a.gui_port else None  # no GUI listening: just dropped
+    stop = threading.Event()
+    if a.stop_on_stdin_close:  # started by nmr_gui.py: it closes our input to stop us (RF off, as with Ctrl+C)
+        threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
     print(f"on-event mode: TRIG on 127.0.0.1:{a.listen_port} -> read NMR event -> make profile -> protocol -> FM/AM synthesis"
           f" -> card write on "
           f"{a.host}:{a.port} (Ctrl+C: RF off). Timing: {log_path}")
@@ -563,7 +570,7 @@ def on_event_mode(a, rng):
         out.writerow(columns)
         f.flush()
         try:
-            while a.count is None or played < a.count:
+            while (a.count is None or played < a.count) and not stop.is_set():
                 try:
                     soc, _ = listener.accept()
                 except socket.timeout:
@@ -656,6 +663,18 @@ def on_event_mode(a, rng):
                       f"{ms(total) or '?'} ms ({how})" + (f"  !! {skipped} skipped" if skipped else ""))
                 if how == "refused":
                     print(f"  {answer}")
+                if gui is not None:  # after the RF answer: outside the timed part
+                    try:
+                        gui.sendto(json.dumps({
+                            "event": ev["number"], "time": clock(t), "file": ev["file"], "how": how,
+                            "skipped": skipped, "since": t - last_t if since else None,
+                            "points": [round(v, 4) for v in ev["points"]],
+                            "freq_mhz": [round(float(v), 6) for v in freq],
+                            "dbm": [round(float(v), 3) for v in 10 * np.log10(mw)],
+                            "steps": {"read": read_ms, "make": pred_ms, "network": travel, "build": build, "rf": card,
+                                      "back": reply, "total": total}}).encode(), ("127.0.0.1", a.gui_port))
+                    except (OSError, ValueError):
+                        pass
                 clock_check.measure()  # between events: nothing waits on it
         except KeyboardInterrupt:
             print("stopped")
@@ -683,6 +702,9 @@ def main():
                    "with --triggered: only read each event's number from the newest QCV file there")
     p.add_argument("--on-event", action="store_true",
                    help="LabVIEW's TRIG comes here: read the event, make its profile, play it (needs --watch)")
+    p.add_argument("--gui-port", type=int, default=GUI_PORT,
+                   help=f"with --on-event: send each event to nmr_gui.py on this port (default {GUI_PORT}; 0: no)")
+    p.add_argument("--stop-on-stdin-close", action="store_true", help="stop (RF off) when the input closes (nmr_gui.py)")
     p.add_argument("--listen-port", type=int, default=EVENT_PORT, help=f"with --on-event: TRIG port (default {EVENT_PORT})")
     p.add_argument("--from-start", action="store_true", help="with --watch: also the events already in the files")
     p.add_argument("--poll", type=float, default=0.005, help="with --watch: seconds between looks at the file (default 0.005)")

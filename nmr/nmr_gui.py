@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""NMR computer: one window for the ssRF loop. Starts and stops the client (nmr_send_power_profile.py --on-event) and
+shows, for each event: the NMR signal, the power profile sent, and the time of every step, plus the timing so far.
+    python nmr_gui.py
+
+The client sends each event here after the RF computer has answered, so the window never delays the loop. A client
+started in a terminal is shown too. Needs numpy and matplotlib (Tk, part of Python).
+"""
+import json
+import queue
+import socket
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from collections import deque
+from pathlib import Path
+from tkinter import filedialog, font, ttk
+
+import numpy as np
+import matplotlib
+matplotlib.use("TkAgg")
+matplotlib.rcParams.update({"font.size": 13, "axes.titlesize": 14, "axes.labelsize": 13, "xtick.labelsize": 12,
+                            "ytick.labelsize": 12, "legend.fontsize": 11.5})
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
+from matplotlib.ticker import MaxNLocator  # noqa: E402
+
+from nmr_send_power_profile import GUI_PORT  # noqa: E402
+from nmr_timing_monitor import STEPS, draw  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+CLIENT = HERE / "nmr_send_power_profile.py"
+SETTINGS = HERE / "data" / "nmr_gui.json"
+COLOUR = {k: c for k, _, c, *_ in STEPS}
+NAME = {"read": "read NMR event", "make": "make profile", "network": "protocol delay", "build": "FM/AM synthesis",
+        "rf": "card write", "back": "reply", "total": "event to RF"}
+ON_COLOUR = "#1e8c4e"
+HISTORY = 2000  # events kept for the timing plot
+
+
+class App:
+    def __init__(self, root):
+        self.root, self.proc, self.lines = root, None, queue.Queue()
+        self.events = deque(maxlen=HISTORY)  # per event: its number and step times
+        self.newest, self.since_draw = None, 0
+        root.title("ssRF loop: NMR")
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):  # bigger controls and labels
+            font.nametofont(name).configure(size=12)
+        ttk.Style().configure("TButton", padding=(8, 4))
+        s = self.load_settings()
+
+        bar = ttk.Frame(root, padding=(10, 8))
+        bar.pack(fill="x")
+        ttk.Label(bar, text="QCV folder").pack(side="left")
+        self.folder = tk.StringVar(value=s.get("folder", ""))
+        ttk.Entry(bar, textvariable=self.folder, width=46, font=("TkDefaultFont", 12)).pack(side="left", padx=4)
+        ttk.Button(bar, text="...", width=3, command=self.pick_folder).pack(side="left")
+        self.run_btn = tk.Button(bar, text="Start client", width=14, command=self.toggle, relief="raised",
+                                 font=("TkDefaultFont", 13, "bold"), padx=8, pady=5)
+        self.run_btn.pack(side="left", padx=12)
+        ttk.Label(bar, text="redraw every").pack(side="left")
+        self.every = tk.IntVar(value=int(s.get("every", 1)))
+        ttk.Spinbox(bar, from_=1, to=50, width=4, textvariable=self.every, font=("TkDefaultFont", 12)).pack(side="left", padx=4)
+        ttk.Label(bar, text="events").pack(side="left")
+        ttk.Label(bar, text="   average over").pack(side="left")
+        self.group = tk.IntVar(value=int(s.get("group", 10)))
+        box = ttk.Spinbox(bar, from_=2, to=500, width=5, textvariable=self.group, font=("TkDefaultFont", 12),
+                          command=self.regroup)
+        box.pack(side="left", padx=4)
+        box.bind("<Return>", lambda e: self.regroup())
+        box.bind("<FocusOut>", lambda e: self.regroup())
+        ttk.Label(bar, text="events").pack(side="left")
+        self.status = ttk.Label(root, text=f"waiting for events on port {GUI_PORT}", padding=(12, 2),
+                                font=("TkDefaultFont", 13))
+        self.status.pack(fill="x")
+
+        self.fig = Figure(figsize=(12, 8), dpi=90)
+        grid = self.fig.add_gridspec(2, 2, height_ratios=[2, 2.6], hspace=0.35, wspace=0.2,
+                                     left=0.07, right=0.98, top=0.94, bottom=0.08)
+        self.ax_event = self.fig.add_subplot(grid[0, 0])
+        self.ax_profile = self.fig.add_subplot(grid[0, 1])
+        self.ax_hist = self.fig.add_subplot(grid[1, :])
+        self.event_line, = self.ax_event.plot([], [], color="#222222", lw=1.2)
+        self.ax_event.set_xlabel("point")
+        self.ax_event.set_ylabel("NMR signal")
+        self.ax_profile.set_xlabel("frequency (MHz)")
+        self.ax_profile.set_ylabel("power (dBm)")
+        for ax in (self.ax_event, self.ax_profile, self.ax_hist):
+            ax.grid(alpha=0.3)
+        self.canvas = FigureCanvasTkAgg(self.fig, master=root)
+        self.hover, self.tip, self.mouse = {}, None, None  # per axes: marker x, y and the text shown when the mouse rests on one
+        self.canvas.mpl_connect("motion_notify_event", self.on_move)
+        self.canvas.get_tk_widget().pack(fill="both", expand=True)
+
+        self.log = tk.Text(root, height=5, font=("Courier", 9), bg="#f7f7f7", relief="flat")
+        self.log.pack(fill="x", padx=6, pady=(0, 6))
+
+        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 21)
+        try:
+            self.udp.bind(("127.0.0.1", GUI_PORT))
+        except OSError:
+            self.status.config(text=f"port {GUI_PORT} is in use: is another nmr_gui.py open?")
+        self.udp.setblocking(False)
+        self.draw_empty()
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.after(50, self.tick)
+
+    # ---- settings
+    def load_settings(self):
+        try:
+            return json.loads(SETTINGS.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def save_settings(self):
+        try:
+            SETTINGS.parent.mkdir(exist_ok=True)
+            SETTINGS.write_text(json.dumps({"folder": self.folder.get(), "every": self.every_n(),
+                                            "group": self.group_n()}))
+        except OSError:
+            pass
+
+    def every_n(self):
+        try:
+            return max(1, int(self.every.get()))
+        except (tk.TclError, ValueError):
+            return 1
+
+    def group_n(self):
+        try:
+            return max(2, int(self.group.get()))
+        except (tk.TclError, ValueError):
+            return 10
+
+    def regroup(self):
+        """A new number of events per average: redraw now with it."""
+        if self.newest is not None:
+            self.redraw()
+
+    def pick_folder(self):
+        d = filedialog.askdirectory(initialdir=self.folder.get() or str(Path.home()))
+        if d:
+            self.folder.set(d)
+
+    # ---- the client
+    def toggle(self):
+        if self.proc is None:
+            self.start_client()
+        else:
+            self.stop_client()
+
+    def start_client(self):
+        folder = self.folder.get().strip()
+        if not folder or not Path(folder).is_dir():
+            self.status.config(text="choose the folder the NMR program writes its QCV files to")
+            return
+        self.save_settings()
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self.proc = subprocess.Popen(
+            [sys.executable, "-u", str(CLIENT), "--on-event", "--watch", folder, "--stop-on-stdin-close"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(HERE),
+            creationflags=flags)
+        threading.Thread(target=self.read_output, args=(self.proc,), daemon=True).start()
+        self.run_btn.config(text="Client: ON", bg=ON_COLOUR, fg="white", activebackground=ON_COLOUR,
+                            activeforeground="white", relief="sunken")
+        self.status.config(text="client starting: then run LabVIEW with RF-Soft-Trigger on")
+
+    def read_output(self, proc):
+        for raw in proc.stdout:
+            self.lines.put(raw.decode("utf-8", errors="replace").rstrip())
+        self.lines.put(None)  # the client has ended
+
+    def stop_client(self):
+        if self.proc is None:
+            return
+        try:
+            self.proc.stdin.close()  # the client stops and switches RF off
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+    def client_ended(self):
+        self.proc = None
+        self.run_btn.config(text="Start client", bg="SystemButtonFace" if sys.platform == "win32" else "#ececec",
+                            fg="black", relief="raised", activebackground="#dddddd", activeforeground="black")
+        self.status.config(text="client stopped")
+
+    # ---- every 50 ms
+    def tick(self):
+        got = 0
+        while True:
+            try:
+                data = self.udp.recv(65536)
+            except (BlockingIOError, OSError):
+                break
+            try:
+                ev = json.loads(data.decode())
+            except ValueError:
+                continue
+            self.events.append((ev["event"], ev["steps"], ev.get("how")))
+            self.newest, got = ev, got + 1
+        self.since_draw += got
+        if self.newest is not None and self.since_draw >= self.every_n():
+            self.since_draw = 0
+            self.redraw()
+        while True:
+            try:
+                line = self.lines.get_nowait()
+            except queue.Empty:
+                break
+            if line is None:
+                self.client_ended()
+                continue
+            self.log.insert("end", line + "\n")
+            self.log.see("end")
+            if int(self.log.index("end-1c").split(".")[0]) > 500:
+                self.log.delete("1.0", "100.0")
+        self.root.after(50, self.tick)
+
+    # ---- drawing
+    def draw_empty(self):
+        self.ax_hist.set_xlabel("event number")
+        self.ax_hist.set_ylabel("ms (mean ± spread)")
+        self.canvas.draw_idle()
+
+    def redraw(self):
+        self.tip = None  # cleared with its axes below
+        self.hover = {}
+        ev = self.newest
+        st = ev["steps"]
+        total = st.get("total")
+        self.status.config(text=f"event {ev['event']}  {ev['time']}  event to RF "
+                                f"{'?' if total is None else f'{total:.2f}'} ms ({ev.get('how')})"
+                                + (f"   {ev['skipped']} events skipped before it" if ev.get("skipped") else ""))
+        # the NMR signal
+        pts = np.array(ev["points"], float)
+        self.event_line.set_data(np.arange(len(pts)), pts)
+        self.hover[self.ax_event] = (np.arange(len(pts)), pts,
+                                     [f"point {i}\n{v:.4f}" for i, v in enumerate(pts)])
+        self.ax_event.relim()
+        self.ax_event.autoscale_view()
+        self.ax_event.set_title(f"NMR event {ev['event']}  ({ev['time']}, from {ev['file']})")
+        # the profile sent
+        ax = self.ax_profile
+        ax.cla()
+        f, d = np.array(ev["freq_mhz"]), np.array(ev["dbm"])
+        floor = min(np.floor(d.min() / 5) * 5, -15)
+        ax.bar(f, d - floor, bottom=floor, width=0.0022, color=COLOUR["make"], edgecolor="white", linewidth=0.5)
+        ax.set_ylim(floor, max(2, np.ceil(d.max()) + 1))
+        self.hover[ax] = (f, d, [f"{fi:.4f} MHz\n{di:.2f} dBm  ({10 ** (di / 10):.3f} mW)" for fi, di in zip(f, d)])
+        ax.set_xlabel("frequency (MHz)")
+        ax.set_ylabel("power (dBm)")
+        ax.set_title(f"power profile sent: {len(f)} bins, max {d.max():.1f} dBm")
+        ax.grid(alpha=0.3)
+        # the timing so far
+        ax = self.ax_hist
+        ax.cla()
+        rows = [e for e in self.events if e[2] not in ("RF on", "refused")]
+        if len(rows) >= 2:
+            x = np.array([r[0] for r in rows], float)
+            g = self.group_n()
+            for i, (k, _, colour, label, width) in enumerate(STEPS):
+                v = np.array([np.nan if r[1].get(k) is None else r[1][k] for r in rows], float)
+                shift = (i - (len(STEPS) - 1) / 2) * 0.025
+                draw(ax, x, v, g, colour, NAME[k], width, shift)
+                self.add_group_hover(ax, x, v, g, shift, NAME[k])
+            ax.legend(loc="upper left", ncol=4, frameon=False)
+            ax.set_ylim(0, ax.get_ylim()[1] * 1.35)  # room for the legend
+            ax.set_title(f"timing so far: each marker the mean ± spread of {g} events ({len(rows)} events)")
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+        ax.set_xlabel("event number")
+        ax.set_ylabel("ms")
+        ax.grid(alpha=0.3)
+        if self.mouse is not None:  # the mouse still rests on a marker: show it again for the new data
+            self.on_move(self.mouse)
+        self.canvas.draw_idle()
+
+    def add_group_hover(self, ax, x, v, g, shift, name):
+        """The same groups as draw(): for each marker, which events it covers and its mean and spread."""
+        hx, hy, texts = self.hover.get(ax, ([], [], []))
+        hx, hy = list(hx), list(hy)
+        for i in range(0, len(v), g):
+            part = v[i:i + g]
+            ok = part[np.isfinite(part)]
+            if len(ok) < 2:
+                continue
+            hx.append(np.mean(x[i:i + g]) + shift * g)
+            hy.append(ok.mean())
+            texts.append(f"{name}\nevents {int(x[i])} to {int(x[min(i + g, len(x)) - 1])}\n"
+                         f"mean {ok.mean():.2f} ms, spread {ok.std(ddof=1):.2f}\nmax {ok.max():.2f} ms")
+        self.hover[ax] = (np.array(hx), np.array(hy), texts)
+
+    def on_move(self, event):
+        """Mouse over a plot: show the values of the nearest marker within a few pixels."""
+        self.mouse = event
+        best = None
+        if event.inaxes in self.hover and event.x is not None:
+            ax = event.inaxes
+            hx, hy, texts = self.hover[ax]
+            if len(hx):
+                xy = ax.transData.transform(np.column_stack([hx, hy]))
+                dist = np.hypot(xy[:, 0] - event.x, xy[:, 1] - event.y)
+                i = int(np.nanargmin(dist))
+                if dist[i] <= 12:
+                    best = (ax, hx[i], hy[i], texts[i])
+        if best is None and self.tip is None:
+            return
+        if self.tip is not None:
+            try:
+                self.tip.remove()
+            except (ValueError, AttributeError):
+                pass
+            self.tip = None
+        if best is not None:
+            ax, bx, by, text = best
+            right = ax.transData.transform((bx, by))[0] > ax.bbox.x0 + 0.7 * ax.bbox.width  # near the right edge
+            self.tip = ax.annotate(text, (bx, by), xytext=(-14 if right else 14, 14), textcoords="offset points",
+                                   ha="right" if right else "left", fontsize=11, zorder=10,
+                                   bbox=dict(boxstyle="round,pad=0.4", fc="white", ec="#8a93a3", alpha=0.95),
+                                   arrowprops=dict(arrowstyle="-", color="#8a93a3"))
+        self.canvas.draw_idle()
+
+    def close(self):
+        self.save_settings()
+        self.stop_client()
+        self.udp.close()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    root.geometry("1200x900")
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

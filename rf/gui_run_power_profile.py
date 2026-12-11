@@ -4,7 +4,7 @@
 
 Top bar (wraps onto more rows when the window is narrow): profile, bin timing, run length, FM offset, Start/Stop.
 The plot shows the drive while you change settings (nothing touches the hardware until Start): each bin's level, or
-its power over a pass, in mW or dBm. The Waveforms tab shows the volts the card sends; the table lists every bin.
+its power over a pass, in mW or dBm; the table lists every bin, with the volts the card sends.
 Hold 0 V + Save offset replace tools/check_offset.py: hold, read the line on the tinySA, type it in, save.
 While a profile runs, change the FM offset, bin timing or even the profile and press Apply: an offset change only
 moves the MXG's CW frequency (RF stays on); a timing or profile change reloads the card with RF muted for a moment.
@@ -15,8 +15,8 @@ Reset goes back to the built-in values.
 Same modules as run_power_profile.py (rf_profile, rf_calibration, mxg_driver, run_log); every run is logged.
 Trigger server (button): starts tcp_run_power_profile.py --absolute --max-dbm 1 --fixed-cw 1 as its own program, so
 the NMR computer's ARM and LabVIEW's TRIG drive the RF exactly as when it runs in a terminal (same speed: this window
-only reads what it prints). Meanwhile Start, Hold and Apply are off (one program drives the MXG), and the plot, table
-and waveforms show the last profile a trigger played, updated once a second. Press it again: RF off, server stopped.
+only reads what it prints). Meanwhile Start, Hold and Apply are off (one program drives the MXG), and the plot and table
+show the last profile a trigger played, updated once a second. Press it again: RF off, server stopped.
 """
 import queue
 import re
@@ -311,19 +311,10 @@ class MainWindow(QMainWindow):
         info.addWidget(self.summary)
         info.addWidget(self.rf_label)
 
-        # --- plot, waveforms, table, messages
+        # --- plot, table, messages
         self.plot = pg.PlotWidget()
         style_plot(self.plot, "frequency (MHz)", "power (mW)")
         self.curve = self.plot.plot(pen=pg.mkPen(DRIVE_COLOR, width=2), connect="finite")
-        self.waves = pg.GraphicsLayoutWidget()
-        self.waves.setBackground(SURFACE)
-        self.fm_plot = self.waves.addPlot(row=0, col=0)
-        self.am_plot = self.waves.addPlot(row=1, col=0)
-        self.am_plot.setXLink(self.fm_plot)
-        style_plot(self.fm_plot, "", "FM volts (ao0)")
-        style_plot(self.am_plot, "time (µs), two passes", "AM volts (ao1)")
-        self.fm_curve = self.fm_plot.plot(pen=pg.mkPen(LINE_COLOR, width=1.5))
-        self.am_curve = self.am_plot.plot(pen=pg.mkPen(DRIVE_COLOR, width=1.5))
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["MHz", "level dBm", "weight", "µs", "FM V", "AM V", "over a pass dBm"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -332,7 +323,7 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)  # sized in show_plan
         self.tabs = QTabWidget()
         self.tabs.addTab(self.plot, "Profile")
-        self.tabs.addTab(self.waves, "Waveforms")
+        self.tabs.setTabBarAutoHide(True)  # one tab: no tab bar
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)  # the trigger server prints a few lines per event
@@ -501,10 +492,6 @@ class MainWindow(QMainWindow):
             self.plot.enableAutoRange(axis="y")
         what = "power over a pass" if self.show_as.currentText() == "power over a pass" else "level on bin"
         self.plot.setLabel("left", f"{what} ({'mW' if in_mw else 'dBm'})", **{"font-size": "12pt"})
-        fm, am = build_waveforms(d, self.cal)
-        t = np.arange(2 * len(fm)) / d.rate_hz * 1e6
-        self.fm_curve.setData(t, np.tile(fm, 2), stepMode=None)
-        self.am_curve.setData(t, np.tile(am, 2), stepMode=None)
         self.table.setRowCount(len(d.freq_mhz))
         for r, row in enumerate(zip(d.freq_mhz, d.power_dbm, d.time_weight, d.bin_us_each, d.fm_volts, d.am_volts,
                                     d.power_over_pass_dbm)):
