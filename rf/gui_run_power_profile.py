@@ -13,7 +13,8 @@ Plot, table and messages sit in panes that can be dragged to any size.
 Save as default keeps the settings (not the FM offset, which has Save offset) and the window layout for the next start;
 Reset goes back to the built-in values.
 Same modules as run_power_profile.py (rf_profile, rf_calibration, mxg_driver, run_log); every run is logged.
-Trigger server (button): starts tcp_run_power_profile.py --absolute --max-dbm 1 --fixed-cw 1 as its own program, so
+Trigger server (button): starts tcp_run_power_profile.py --absolute --max-dbm L --fixed-cw L (L: "level", 1 dBm by
+default; above 3 dBm only after ticking Expert, which asks first: the tinySA needs its pad) as its own program, so
 the NMR computer's ARM and LabVIEW's TRIG drive the RF exactly as when it runs in a terminal (same speed: this window
 only reads what it prints). Meanwhile Start, Hold and Apply are off (one program drives the MXG), and the plot and table
 show the last profile a trigger played, updated once a second. Press it again: RF off, server stopped.
@@ -32,7 +33,7 @@ from PyQt6.QtCore import QPoint, QProcess, QRect, QSettings, QSize, Qt, QThread,
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLayout,
-    QMainWindow, QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
+    QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
     QWidget,
 )
 
@@ -40,7 +41,8 @@ from mxg_driver import MxgDriver
 from rf_calibration import load_calibration, save_offset
 from rf_profile import PROFILES_DIR, BinTiming, DriveError, build_waveforms, profile_to_drive, read_profile
 from run_log import hold_fields, log_event, new_run_id, run_fields
-from tcp_run_power_profile import BIN_US as SERVER_BIN_US, RECEIVED_DIR, Refused, at_fixed_cw, to_profile
+from tcp_run_power_profile import BIN_US as SERVER_BIN_US, EXPERT_MAX_DBM, RECEIVED_DIR, SAFE_MAX_DBM, Refused, at_fixed_cw, \
+    to_profile
 
 # the tinySA GUI's palette: measured blue there, drive red here (as in the overlay plots)
 DRIVE_COLOR, LINE_COLOR = "#d04040", "#2a78d6"
@@ -48,7 +50,7 @@ SURFACE, INK, INK_2 = "#fcfcfb", "#0b0b0b", "#52514e"
 ON_COLOR, WARN_COLOR = "#1a8f5a", "#9a6700"
 HOLD_LEVEL_DBM = -9.0  # the offset check: no pad needed in front of the tinySA
 SERVER_SCRIPT = Path(__file__).resolve().with_name("tcp_run_power_profile.py")
-SERVER_MAX_DBM, SERVER_FIXED_CW = 1.0, 1.0  # the trigger server runs --absolute --max-dbm 1 --fixed-cw 1
+SERVER_DBM = 1.0  # the trigger server's level by default: the MXG sits there and no bin goes above it
 PLAYED_LINE = re.compile(r"^(\S+) TRIG from \S+: PLAYED event (\S+): .*?run (\S+?),.*?"
                          r"(RF switched on|updated in place|reloaded), RF on it ([\d.]+) ms")
 PLAY_LINE = re.compile(r"^answer: OK playing .*?run (\S+?),.*?(RF switched on|updated in place|reloaded), "
@@ -272,8 +274,17 @@ class MainWindow(QMainWindow):
         self.stop_btn.setEnabled(False)
         self.server_btn = QPushButton("Trigger server: off")
         self.server_btn.setCheckable(True)
-        self.server_btn.setToolTip("run tcp_run_power_profile.py --absolute --max-dbm 1 --fixed-cw 1 for the NMR "
+        self.server_btn.setToolTip("run tcp_run_power_profile.py --absolute at the level on its left, for the NMR "
                                    "computer's triggers; shows the last profile played. Press again: RF off, stopped")
+        self.server_dbm = spin(-20.0, SAFE_MAX_DBM, SERVER_DBM, 1, " dBm", 0.5)
+        self.server_dbm.setToolTip(f"the trigger server's level: the MXG sits here and no bin goes above it. Set the "
+                                   f"NMR GUI's power (the top of its profile) to the same. Above {SAFE_MAX_DBM:g} dBm: "
+                                   "tick Expert")
+        self.expert = QCheckBox("Expert")
+        self.expert.setToolTip(f"allow a level above {SAFE_MAX_DBM:g} dBm (up to {EXPERT_MAX_DBM:g}): only with the "
+                               "tinySA protected by its pad")
+        self.expert.toggled.connect(self.toggle_expert)
+        self.server_level = SERVER_DBM  # the level the running server was started with
         self.server_btn.toggled.connect(self.toggle_server)
         self.server = None  # the trigger server's QProcess while it runs
         self.save_defaults_btn = QPushButton("Save as default")
@@ -296,7 +307,7 @@ class MainWindow(QMainWindow):
                      labelled("pass", self.pass_us), labelled(self.reverse, self.keep_average),
                      labelled("run", self.seconds), labelled("FM offset", self.offset, self.offset_from),
                      labelled(self.hold_btn, "line at", self.measured, self.save_offset_btn),
-                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled(self.server_btn),
+                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled("level", self.server_dbm, self.expert, self.server_btn),
                      labelled(self.save_defaults_btn, self.reset_defaults_btn)):
             bar.addWidget(unit)
 
@@ -370,7 +381,7 @@ class MainWindow(QMainWindow):
     # --- saved defaults
     def saved_widgets(self):
         return {"profile": self.profile, "bin_us": self.bin_us, "pass_us": self.pass_us, "reverse": self.reverse,
-                "keep_average": self.keep_average, "seconds": self.seconds, "show_as": self.show_as, "unit": self.unit}
+                "keep_average": self.keep_average, "seconds": self.seconds, "show_as": self.show_as, "unit": self.unit, "server_dbm": self.server_dbm}
 
     @staticmethod
     def widget_value(w):
@@ -630,9 +641,29 @@ class MainWindow(QMainWindow):
             proc = self.server
             QTimer.singleShot(15000, lambda: proc.state() != QProcess.ProcessState.NotRunning and proc.kill())
 
+    def toggle_expert(self, on):
+        """Expert allows a level above SAFE_MAX_DBM, after a question; off: the level comes back to at most that."""
+        if on:
+            answer = QMessageBox.warning(
+                self, "Expert", f"Expert allows the trigger server's level above {SAFE_MAX_DBM:g} dBm, up to "
+                f"{EXPERT_MAX_DBM:g} dBm.\n\nOnly continue if the tinySA is protected by its pad (20 dB or more) and "
+                "everything else on the RF output can take this power.\n\nContinue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                self.expert.blockSignals(True)
+                self.expert.setChecked(False)
+                self.expert.blockSignals(False)
+                return
+        self.server_dbm.setMaximum(EXPERT_MAX_DBM if on else SAFE_MAX_DBM)  # off: a higher level drops to the safe one
+
     def start_server(self):
-        args = ["-u", str(SERVER_SCRIPT), "--absolute", "--max-dbm", f"{SERVER_MAX_DBM:g}",
-                "--fixed-cw", f"{SERVER_FIXED_CW:g}", "--stop-on-stdin-close"]
+        self.server_level = self.server_dbm.value()
+        args = ["-u", str(SERVER_SCRIPT), "--absolute", "--max-dbm", f"{self.server_level:g}",
+                "--fixed-cw", f"{self.server_level:g}", "--stop-on-stdin-close"]
+        if self.server_level > SAFE_MAX_DBM:
+            args.append("--expert")
+        self.server_dbm.setEnabled(False)
+        self.expert.setEnabled(False)
         if "--server-dry-run" in sys.argv:  # tests without the hardware
             args.append("--dry-run")
         proc = QProcess(self)
@@ -721,9 +752,9 @@ class MainWindow(QMainWindow):
         try:
             rows = np.loadtxt(path, delimiter=",", comments="#", skiprows=1, ndmin=2)
             profile, _ = to_profile(list(rows[:, 0]), list(rows[:, 1]), f"from_nmr/{run_id}.csv", True)
-            setup = replace(self.setup, max_dbm=SERVER_MAX_DBM)
+            setup = replace(self.setup, max_dbm=self.server_level)
             drive = profile_to_drive(profile, BinTiming(bin_us=SERVER_BIN_US), setup, self.server_cal)
-            drive = at_fixed_cw(drive, SERVER_FIXED_CW, self.server_cal)
+            drive = at_fixed_cw(drive, self.server_level, self.server_cal)
         except (OSError, ValueError, DriveError, Refused) as e:
             self.log.appendPlainText(f"cannot show {path.name}: {e}")
             self.served["shown"] = run_id
@@ -748,6 +779,8 @@ class MainWindow(QMainWindow):
         self.server_btn.blockSignals(False)
         self.server_btn.setText("Trigger server: off")
         self.server_btn.setStyleSheet("")
+        self.server_dbm.setEnabled(True)
+        self.expert.setEnabled(True)
         self.rf_label.setText("RF off")
         self.rf_label.setStyleSheet(f"color: {INK_2}; font-size: 12pt; font-weight: 600;")
         self.log.appendPlainText(f"--- {time.strftime('%H:%M:%S')} trigger server stopped (exit code {code})")

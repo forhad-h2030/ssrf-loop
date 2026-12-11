@@ -16,7 +16,7 @@ import tkinter as tk
 from datetime import datetime
 from collections import deque
 from pathlib import Path
-from tkinter import filedialog, font, ttk
+from tkinter import filedialog, font, messagebox, ttk
 
 import numpy as np
 import matplotlib
@@ -27,7 +27,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-from nmr_send_power_profile import GUI_PORT  # noqa: E402
+from nmr_send_power_profile import EXPERT_MAX_DBM, GUI_PORT, SAFE_MAX_DBM  # noqa: E402
 from nmr_timing_monitor import STEPS, draw  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -35,7 +35,7 @@ CLIENT = HERE / "nmr_send_power_profile.py"
 SETTINGS = HERE / "data" / "nmr_gui.json"
 COLOUR = {k: c for k, _, c, *_ in STEPS}
 MODE_NAMES = {"random": "random", "single": "single frequency", "sine": "sinusoidal"}  # client's name: shown name
-USES = {"random": (), "single": ("freq_mhz", "power_dbm"), "sine": ("freq_mhz", "power_dbm", "span_khz", "periods")}
+USES = {"random": ("power_dbm",), "single": ("freq_mhz", "power_dbm"), "sine": ("freq_mhz", "power_dbm", "span_khz", "periods")}
 NAME = {"read": "read NMR event", "make": "make profile", "network": "protocol delay", "build": "FM/AM synthesis",
         "rf": "card write", "back": "reply", "total": "event to RF"}
 ON_COLOUR = "#1e8c4e"
@@ -93,6 +93,10 @@ class App:
             entry = ttk.Entry(row2, textvariable=var, width=width, font=("TkDefaultFont", 12))
             entry.pack(side="left", padx=(4, 12))
             self.fields[key] = (var, entry)
+            if key == "power_dbm":  # above SAFE_MAX_DBM only after ticking Expert (never saved: off at every start)
+                self.expert = tk.BooleanVar(value=False)
+                ttk.Checkbutton(row2, text="Expert", variable=self.expert,
+                                command=self.toggle_expert).pack(side="left", padx=(0, 12))
         ttk.Button(row2, text="Apply", command=self.apply_mode).pack(side="left")
         self.mode_fields()
         self.status = ttk.Label(root, text=f"waiting for events on port {GUI_PORT}", padding=(12, 2),
@@ -176,15 +180,42 @@ class App:
         for key, (_, entry) in self.fields.items():
             entry.state(["!disabled"] if key in used else ["disabled"])
 
+    def toggle_expert(self):
+        """Expert allows a power above SAFE_MAX_DBM, after a question. Off: a higher power comes down to it."""
+        if self.expert.get():
+            if not messagebox.askyesno(
+                    "Expert", f"Expert allows powers above {SAFE_MAX_DBM:g} dBm, up to {EXPERT_MAX_DBM:g} dBm.\n\n"
+                    "Only continue if the tinySA is protected by its pad (20 dB or more) and everything else on the "
+                    "RF output can take this power. The RF computer's level must be set the same (with its own "
+                    "Expert).\n\nContinue?", icon="warning", default="no"):
+                self.expert.set(False)
+                return
+            self.status.config(text=f"Expert: powers up to {EXPERT_MAX_DBM:g} dBm allowed (press Apply to send)")
+            return
+        var = self.fields["power_dbm"][0]
+        try:
+            high = float(var.get()) > SAFE_MAX_DBM
+        except ValueError:
+            high = False
+        if high:
+            var.set(f"{SAFE_MAX_DBM:g}")
+        self.status.config(text=f"Expert off: at most {SAFE_MAX_DBM:g} dBm")
+        if self.proc is not None:
+            self.apply_mode()
+
     def mode_settings(self):
-        """The chosen mode and its numbers, or a message about the first field that is not a number."""
-        out = {"mode": self.mode_key()}
+        """The chosen mode and its numbers, or a message about the first field that is not a number or too high."""
+        out = {"mode": self.mode_key(), "expert": bool(self.expert.get())}
         for key in USES[out["mode"]]:
             text = self.fields[key][0].get().strip()
             try:
                 out[key] = float(text)
             except ValueError:
                 return None, f"{key.replace('_', ' ')}: {text!r} is not a number"
+        top = EXPERT_MAX_DBM if out["expert"] else SAFE_MAX_DBM
+        if out.get("power_dbm", 0) > top + 1e-9:
+            return None, (f"power {out['power_dbm']:g} dBm is above {top:g} dBm"
+                          + ("" if out["expert"] else ": tick Expert first (only with the tinySA's pad in place)"))
         return out, None
 
     def apply_mode(self):
@@ -229,7 +260,8 @@ class App:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.proc = subprocess.Popen(
             [sys.executable, "-u", str(CLIENT), "--on-event", "--stop-on-stdin-close"] + (["--watch", folder] if folder else [])
-            + [f"--{k.replace('_', '-')}={v}" for k, v in settings.items()],
+            + [f"--{k.replace('_', '-')}={v}" for k, v in settings.items() if k != "expert"]
+            + (["--expert"] if settings["expert"] else []),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(HERE),
             creationflags=flags)
         threading.Thread(target=self.read_output, args=(self.proc,), daemon=True).start()

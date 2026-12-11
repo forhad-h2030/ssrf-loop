@@ -72,6 +72,8 @@ PORT = 11111
 ALLOWED = lab.ALLOWED  # address starts answered: the lab network, and this computer (tests)
 PEAK_DBM = -9.0  # the strongest bin goes out at this level; the rest keep their ratio to it. --absolute: mW as sent
 MIN_DB = -18.0  # bins more than this below the strongest are left out: the AM reaches about -18.6 dB
+SAFE_MAX_DBM = 3.0  # above this only with --expert: the tinySA needs its pad (20 dB or more) in front
+EXPERT_MAX_DBM = 10.0  # never above this, even with --expert
 BIN_US = 51.0  # dwell per bin (plus the 15 us step): 66.25 us per bin, the production setting
 RECEIVED_DIR = DATA_DIR / "from_nmr"
 now = time.perf_counter  # fine-grained clock (time.monotonic ticks only every 15.6 ms on Windows)
@@ -538,6 +540,9 @@ def main():
     p.add_argument("--max-dbm", type=float, help="highest level allowed, dBm (default: max_dbm in rf_calibration.py)")
     p.add_argument("--fixed-cw", type=float, metavar="DBM",
                    help="keep the MXG at this level, every bin's level by the AM: profiles change without an RF mute")
+    p.add_argument("--expert", action="store_true",
+                   help=f"allow --max-dbm and --fixed-cw above {SAFE_MAX_DBM:g} dBm (up to {EXPERT_MAX_DBM:g}): only with "
+                        "the tinySA protected by its pad")
     p.add_argument("--dry-run", action="store_true", help="no hardware: check the link and the profiles")
     p.add_argument("--stop-on-stdin-close", action="store_true",
                    help="stop (RF off) when the input closes: how gui_run_power_profile.py stops the server it started")
@@ -559,6 +564,11 @@ def main():
         cal = replace(cal, fm_offset_khz=a.offset, fm_offset_from="--offset")
     if a.max_dbm is not None:
         setup = replace(setup, max_dbm=a.max_dbm)
+    top = EXPERT_MAX_DBM if a.expert else SAFE_MAX_DBM
+    for name, v in (("--max-dbm", setup.max_dbm), ("--fixed-cw", a.fixed_cw)):
+        if v is not None and v > top:
+            p.error(f"{name} {v:g} is above {top:g} dBm" + ("" if a.expert else ": above that needs --expert (Expert "
+                                                                        "in the GUI), with the tinySA protected by its pad"))
     if a.fixed_cw is not None and a.fixed_cw > setup.max_dbm:
         p.error(f"--fixed-cw {a.fixed_cw:g} is above the {setup.max_dbm:g} dBm limit (--max-dbm)")
     timing = BinTiming(bin_us=a.bin_us or None)

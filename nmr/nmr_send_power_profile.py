@@ -54,8 +54,10 @@ CENTER_MHZ = 32.68
 HALF_SPAN_KHZ = 190.0  # the RF side drives 32.68 MHz +/- 200 kHz; stay a little inside
 SPACING_KHZ = 2.7  # bin spacing, as in the target profile
 BINS = 20
-MAX_DBM = 1.0  # no bin above this
-DEPTH_DB = 15.0  # bins from MAX_DBM - DEPTH_DB to MAX_DBM (the AM reaches about 18 dB below the strongest bin)
+MAX_DBM = 1.0  # the power by default: random's top, single's level, sine's peak (the RF server's level by default)
+SAFE_MAX_DBM = 3.0  # no bin above this, unless --expert (Expert in nmr_gui.py): the tinySA needs its pad above it
+EXPERT_MAX_DBM = 10.0  # never above this, even with --expert
+DEPTH_DB = 15.0  # random bins from the power - DEPTH_DB to the power (the AM reaches about 18 dB below the strongest bin)
 HEADER_NUMBERS = 27  # numbers before the points in each event (the 7th of them is the number of points)
 LABVIEW_EPOCH_S = 2082844800  # 1904-01-01 to 1970-01-01: the NMR program's times count from 1904
 DATA_DIR = Path(__file__).resolve().parent / "data"  # timing CSVs go here (made if missing)
@@ -370,7 +372,7 @@ def triggered(a, rng):
             print(f"plot window: {monitor.name} {log_path.name}")
         try:
             while a.count is None or played < a.count:
-                freq, mw = fixed or random_profile(rng, a.bins, a.max_dbm, a.depth)
+                freq, mw = fixed or random_profile(rng, a.bins, a.power_dbm, a.depth)
                 t0 = time.perf_counter()
                 for attempt in (1, 2):
                     try:
@@ -505,7 +507,7 @@ def watch(a, rng):
                 if last is not None and ev["file"] == last[0] and ev["number"] <= last[1]:
                     continue  # this event (or a later one) already had its profile, e.g. the file was read again
                 last = (ev["file"], ev["number"])
-                freq, mw = fixed or random_profile(rng, a.bins, a.max_dbm, a.depth)
+                freq, mw = fixed or random_profile(rng, a.bins, a.power_dbm, a.depth)
                 answer, ms = link.send_timed(message(freq, mw))
                 t_answer = time.time()
                 sent += 1
@@ -537,12 +539,19 @@ def watch(a, rng):
 MODES = ("random", "single", "sine")
 
 
+def set_limit(a):
+    """The highest power allowed: --max-dbm if given, otherwise SAFE_MAX_DBM, or EXPERT_MAX_DBM with --expert."""
+    a.max_dbm = a.max_given if a.max_given is not None else (EXPERT_MAX_DBM if a.expert else SAFE_MAX_DBM)
+
+
 def mode_problem(a):
-    """Why these mode settings cannot be played (None if they can): inside the band, and never above --max-dbm."""
+    """Why these mode settings cannot be played (None if they can): inside the band, and never above the limit."""
     if a.mode not in MODES:
         return f"unknown mode {a.mode!r} (one of {', '.join(MODES)})"
-    if a.mode != "random" and a.power_dbm > a.max_dbm + 1e-9:
-        return f"power {a.power_dbm:g} dBm is above the limit of {a.max_dbm:g} dBm"
+    if a.power_dbm > a.max_dbm + 1e-9:
+        expert = not a.expert and a.max_given is None and a.power_dbm <= EXPERT_MAX_DBM + 1e-9
+        return (f"power {a.power_dbm:g} dBm is above the limit of {a.max_dbm:g} dBm"
+                + (": above that needs Expert (--expert)" if expert else ""))
     lo, hi = CENTER_MHZ - HALF_SPAN_KHZ / 1e3, CENTER_MHZ + HALF_SPAN_KHZ / 1e3
     half = a.span_khz / 2e3 if a.mode == "sine" else 0.0
     if a.mode != "random" and not (lo - 1e-9 <= a.freq_mhz - half and a.freq_mhz + half <= hi + 1e-9):
@@ -558,7 +567,7 @@ def mode_text(a):
     if a.mode == "sine":
         return (f"sinusoidal: {a.freq_mhz:.4f} MHz +/- {a.span_khz / 2:g} kHz, {a.periods:g} periods, "
                 f"peak {a.power_dbm:g} dBm")
-    return f"random (blocks of bins, {a.max_dbm - a.depth:g} to {a.max_dbm:g} dBm)"
+    return f"random (blocks of bins, {a.power_dbm - a.depth:g} to {a.power_dbm:g} dBm)"
 
 
 def make_profile(event, rng, a):
@@ -572,7 +581,7 @@ def make_profile(event, rng, a):
         x = np.arange(a.bins) / (a.bins - 1)
         s = (1 + np.sin(2 * np.pi * a.periods * x - np.pi / 2)) / 2
         return freq, 10 ** (a.power_dbm / 10) * (0.1 + 0.9 * s)
-    return random_profile(rng, a.bins, a.max_dbm, a.depth)
+    return random_profile(rng, a.bins, a.power_dbm, a.depth)
 
 
 def read_commands(a, stop):
@@ -586,11 +595,14 @@ def read_commands(a, stop):
         for k in ("mode", "freq_mhz", "power_dbm", "span_khz", "periods"):
             if k in change:
                 setattr(new, k, change[k] if k == "mode" else float(change[k]))
+        if "expert" in change:
+            new.expert = bool(change["expert"])
+            set_limit(new)
         problem = mode_problem(new)
         if problem:
             print(f"mode not changed: {problem}")
             continue
-        for k in ("mode", "freq_mhz", "power_dbm", "span_khz", "periods"):
+        for k in ("mode", "freq_mhz", "power_dbm", "span_khz", "periods", "expert", "max_dbm"):
             setattr(a, k, getattr(new, k))
         print(f"profile mode from the next event: {mode_text(a)}")
     stop.set()
@@ -772,7 +784,8 @@ def main():
     p.add_argument("--mode", choices=MODES, default="random",
                    help="with --on-event: random (default), single (one frequency), sine (power as a sine across a band)")
     p.add_argument("--freq-mhz", type=float, default=CENTER_MHZ, help=f"single: the frequency; sine: the center (default {CENTER_MHZ})")
-    p.add_argument("--power-dbm", type=float, default=MAX_DBM, help=f"single and sine: the (peak) power (default {MAX_DBM:g})")
+    p.add_argument("--power-dbm", type=float, default=MAX_DBM, help=f"the power: random's top, single's level, sine's peak (default {MAX_DBM:g}); set the RF server's "
+                        "level to the same")
     p.add_argument("--span-khz", type=float, default=100.0, help="sine: the band, kHz (default 100)")
     p.add_argument("--periods", type=float, default=2.0, help="sine: full periods across the band (default 2)")
     p.add_argument("--gui-port", type=int, default=GUI_PORT,
@@ -786,7 +799,10 @@ def main():
     p.add_argument("--keep-on", action="store_true", help="with --watch/--triggered: leave RF on at the end (default: STOP)")
     p.add_argument("--nagle", action="store_true", help="leave Windows' small-packet holding on (to compare timings)")
     p.add_argument("--bins", type=int, default=BINS, help=f"bins per random profile (default {BINS})")
-    p.add_argument("--max-dbm", type=float, default=MAX_DBM, help=f"no bin above this (default {MAX_DBM:g} dBm)")
+    p.add_argument("--max-dbm", type=float, help=f"no bin above this (default {SAFE_MAX_DBM:g} dBm, "
+                   f"{EXPERT_MAX_DBM:g} with --expert)")
+    p.add_argument("--expert", action="store_true", help=f"allow powers above {SAFE_MAX_DBM:g} dBm, up to "
+                   f"{EXPERT_MAX_DBM:g}: only with the tinySA protected by its pad")
     p.add_argument("--depth", type=float, default=DEPTH_DB, help=f"bins down to max-dbm minus this (default {DEPTH_DB:g} dB)")
     p.add_argument("--file", help="send this profile CSV (freq_mhz,power_mw or freq_mhz,power_dbm) instead of a random "
                    "one; with --triggered/--watch: the same profile every event")
@@ -799,6 +815,11 @@ def main():
     p.add_argument("--status", action="store_true", help="ask what is playing")
     p.add_argument("--show", action="store_true", help="print the profile and send nothing")
     a = p.parse_args()
+    a.max_given = a.max_dbm
+    top = EXPERT_MAX_DBM if a.expert else SAFE_MAX_DBM
+    if a.max_given is not None and a.max_given > top:
+        p.error(f"--max-dbm {a.max_given:g} is above {top:g} dBm" + ("" if a.expert else ": above that needs --expert"))
+    set_limit(a)
     if a.wait and not a.run_sec:
         p.error("--wait needs --run-sec")
     rng = np.random.default_rng(a.seed)
@@ -819,7 +840,7 @@ def main():
             watch(a, rng)
             return
         for k in range(a.count or 1):
-            freq, mw = read_csv(a.file) if a.file else random_profile(rng, a.bins, a.max_dbm, a.depth)
+            freq, mw = read_csv(a.file) if a.file else random_profile(rng, a.bins, a.power_dbm, a.depth)
             print(f"profile {k + 1}: {len(freq)} bins, {freq.min():.4f} to {freq.max():.4f} MHz, "
                   f"{10 * np.log10(mw.min()):.2f} to {10 * np.log10(mw.max()):.2f} dBm")
             if a.show:
