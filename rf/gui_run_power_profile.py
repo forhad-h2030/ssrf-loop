@@ -571,8 +571,8 @@ class MainWindow(QMainWindow):
         self.trig_mode.currentTextChanged.connect(self.timing_legend)
         self.since_plot = pg.PlotWidget()
         style_plot(self.since_plot, "event number", "s")
-        self.since_plot.setMinimumHeight(95)
-        self.timing_plot.setMinimumHeight(170)
+        self.since_plot.setMinimumHeight(70)
+        self.timing_plot.setMinimumHeight(110)
         self.since_plot.setXLink(self.timing_plot)
         self.since_curve = self.since_plot.plot(pen=pg.mkPen("#555555", width=1.5), symbol="o", symbolSize=6,
                                                 symbolBrush="#555555", symbolPen=None)
@@ -582,7 +582,7 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.since_plot, 2)
         self.margin_plot = pg.PlotWidget()  # its own plot: the margin already contains the steps above
         style_plot(self.margin_plot, "event number", "margin ms")
-        self.margin_plot.setMinimumHeight(140)
+        self.margin_plot.setMinimumHeight(90)
         self.margin_plot.setXLink(self.timing_plot)
         self.margin_plot.setToolTip("RF ready before the next acquisition, ms: above 0 the RF was ready first; below 0 "
                                     "the acquisition began on the old profile. Mean ± spread like the markers above.")
@@ -591,8 +591,8 @@ class MainWindow(QMainWindow):
                                                   symbolBrush=MARGIN_COLOR, symbolPen=None)
         self.margin_bars = pg.ErrorBarItem(pen=pg.mkPen(MARGIN_COLOR, width=1), beam=0)
         self.margin_plot.addItem(self.margin_bars)
-        tl.addWidget(plot_key(MARGIN_COLOR, "margin (ms): how early the RF was ready before the next sweep began "
-                                            "measuring; below 0 the sweep began on the old profile"))
+        tl.addWidget(plot_key(MARGIN_COLOR, "margin (ms): RF ready before the next sweep began; below 0 it began "
+                                            "on the old profile"))
         tl.addWidget(self.margin_plot, 3)
         for pl in (self.timing_plot, self.since_plot):  # the three share x: its name only once, under the last
             pl.setLabel("bottom", "")
@@ -606,6 +606,8 @@ class MainWindow(QMainWindow):
         self.event_xy = (np.array([]), np.array([]))
         self.event_plot.scene().sigMouseMoved.connect(self.hover_event)
         self.build_tinysa_panel()
+        for pl in (self.plot, self.event_plot):  # the top row keeps room when the timing panel has its three plots
+            pl.setMinimumHeight(190)
         self.count_base = {}  # the counts at the last Clear
         self.panels = {}
         grid = QGridLayout()
@@ -1014,12 +1016,25 @@ class MainWindow(QMainWindow):
         return self.show_boxes["event"].isChecked() or self.show_boxes["timing"].isChecked()
 
     def fit_grid(self):
-        """A row or column whose panels are all off gets no space: the panels shown fill the window."""
-        where = {"profile": (0, 0), "event": (0, 1), "timing": (1, 0), "tinysa": (1, 1)}
-        shown = [where[k] for k, box in self.panels.items() if not box.isHidden()]
+        """The panels shown fill the window. tinySA off: Timing takes the right column at full height (its three plots
+        need it), profile and NMR event share the left one; tinySA on: two by two."""
+        shown = {k: not box.isHidden() for k, box in self.panels.items()}
+        if shown["timing"] and not shown["tinysa"]:
+            left = [k for k in ("profile", "event") if shown[k]]
+            place = {"timing": (0, 1, 2, 1), "tinysa": (1, 1, 1, 1)}
+            for i, k in enumerate(left):
+                place[k] = (i, 0, 2 if len(left) == 1 else 1, 1)
+            for k in ("profile", "event"):
+                place.setdefault(k, (0, 0, 1, 1))  # hidden: anywhere
+        else:
+            place = {"profile": (0, 0, 1, 1), "event": (0, 1, 1, 1), "timing": (1, 0, 1, 1), "tinysa": (1, 1, 1, 1)}
+        for k, box in self.panels.items():
+            self.grid_layout.removeWidget(box)
+            self.grid_layout.addWidget(box, *place[k])
+        cover = [place[k] for k in self.panels if shown[k]]
         for i in (0, 1):
-            self.grid_layout.setRowStretch(i, 1 if any(r == i for r, _ in shown) else 0)
-            self.grid_layout.setColumnStretch(i, 1 if any(c == i for _, c in shown) else 0)
+            self.grid_layout.setRowStretch(i, 1 if any(r <= i < r + rs for r, _, rs, _ in cover) else 0)
+            self.grid_layout.setColumnStretch(i, 1 if any(c <= i < c + cs for _, c, _, cs in cover) else 0)
 
     def show_panel(self, key, on):
         """Show or hide a panel; a hidden one is not drawn. The tinySA's program runs only while its panel shows."""

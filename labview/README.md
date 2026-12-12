@@ -1,28 +1,16 @@
 # LabVIEW trigger
 
-Each saved NMR sweep sends one line to the RF computer, which plays a new power profile for it. LabVIEW only
-sends; everything else happens in the RF scripts.
+Each saved sweep sends one line to the RF computer: `TRIG,<event numbers>(end of line);<t_start>,<t_send>`.
 
 ![The two VIs of the RF trigger](../diagram/labview_vis.svg)
 
-1. **NMRFMswitch.vi** reads **High Resolution Relative Seconds** just before the data-taking loop (`t_start`) and
-   writes it to the global **Sweep start** (Global 2.vi).
-2. **SendRFTrigger.vi**, called by SaveData.vi once the sweep is in the data file, sends one line:
+- **NMRFMswitch.vi:** `t_start` (High Resolution Relative Seconds) before the data-taking loop, into the global **Sweep start**.
+- **SendRFTrigger.vi** (in SaveData.vi): sends the line when **RF-Soft-Trigger** and **Save** are on. Address and port: the RF computer, the port the RF GUI shows in Messages.
 
-       TRIG,<event numbers>(end of line);<t_start>,<t_send>
+## In the RF scripts
 
-   It runs only with the **RF-Soft-Trigger** global on, and only when the sweep is saved. Address and port: the RF
-   computer, and the port the RF GUI shows in Messages when its Trigger server starts.
-
-## Where the line goes in the RF scripts
-
-| step | code |
-|---|---|
-| accept the connection (lab network only, `lab_settings.py`) | `rf/tcp_run_power_profile.py`: `serve()` |
-| read the line, also when the times come after the line end | `connection()` |
-| parse the event, make the 20-bin profile (AI model or the mode chosen) | `ProfileServer.event_trigger()` → `event_from_numbers()`, `make_profile()` (`model/power_model.py`, `profile_modes.py`) |
-| FM/AM waveforms to the NI card, RF on the MXG | `prepare()`, `put_on()` → `rf/mxg_driver.py` |
-| match the clocks with `t_send`, work out the margin | `event_stamps()`, `margin()` |
-| results to the RF GUI (UDP): profile, timing, margin | `rf/gui_run_power_profile.py`: `read_results()` |
-
-Without the `;<t_start>,<t_send>` part the events still play; only the margin is missing.
+1. [`serve()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/tcp_run_power_profile.py#L752): accepts the connection (lab network only)
+2. [`connection()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/tcp_run_power_profile.py#L675): reads the line
+3. [`event_trigger()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/tcp_run_power_profile.py#L345): the event → [`make_profile()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/tcp_run_power_profile.py#L313) → [`put_on()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/tcp_run_power_profile.py#L504) → [`update_waveforms()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/mxg_driver.py#L136) (NI card, MXG)
+4. [`event_stamps()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/tcp_run_power_profile.py#L410), [`margin()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/tcp_run_power_profile.py#L432): clocks matched with `t_send`, the margin
+5. [`read_results()`](https://github.com/forhad-h2030/ssrf-loop/blob/main/rf/gui_run_power_profile.py#L1282): the RF GUI shows it (Timing panel)
