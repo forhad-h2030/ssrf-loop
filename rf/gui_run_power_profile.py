@@ -180,6 +180,9 @@ def style_plot(plot, bottom, left):
     plot.getAxis("left").setWidth(92)  # room for the bigger tick numbers and the title beside them
 
 
+MARGIN_COLOR = "#7b3fa0"  # the margin plot: not one of the step colours, it is not a step
+
+
 def anchor(plot):
     """An invisible point that only keeps its value inside the plot's automatic range (a range set by hand stays)."""
     item = plot.plot([], [], pen=None, symbol="o", symbolSize=1, symbolPen=None, symbolBrush=None)
@@ -567,6 +570,20 @@ class MainWindow(QMainWindow):
         self.since_bars = pg.ErrorBarItem(pen=pg.mkPen("#555555", width=1), beam=0)
         self.since_plot.addItem(self.since_bars)
         tl.addWidget(self.since_plot, 2)
+        self.margin_plot = pg.PlotWidget()  # its own plot: the margin already contains the steps above
+        style_plot(self.margin_plot, "event number", "margin ms")
+        self.margin_plot.setMinimumHeight(140)
+        self.margin_plot.setXLink(self.timing_plot)
+        self.margin_plot.setToolTip("RF ready before the next acquisition, ms: above 0 the RF was ready first; below 0 "
+                                    "the acquisition began on the old profile. Mean ± spread like the markers above.")
+        self.margin_plot.addItem(pg.InfiniteLine(pos=0, angle=0, pen=pg.mkPen(INK_2, width=1, style=Qt.PenStyle.DashLine)))
+        self.margin_curve = self.margin_plot.plot(pen=pg.mkPen(MARGIN_COLOR, width=1.5), symbol="o", symbolSize=6,
+                                                  symbolBrush=MARGIN_COLOR, symbolPen=None)
+        self.margin_bars = pg.ErrorBarItem(pen=pg.mkPen(MARGIN_COLOR, width=1), beam=0)
+        self.margin_plot.addItem(self.margin_bars)
+        tl.addWidget(self.margin_plot, 3)
+        for pl in (self.timing_plot, self.since_plot):  # the three share x: its name only once, under the last
+            pl.setLabel("bottom", "")
         self.event_plot = pg.PlotWidget()
         style_plot(self.event_plot, "frequency (MHz)", "NMR signal")
         self.event_curve = self.event_plot.plot(pen=pg.mkPen(INK, width=1.5))
@@ -615,7 +632,8 @@ class MainWindow(QMainWindow):
         self.time_curve = self.time_plot.plot(pen=pg.mkPen(LINE_COLOR, width=2), connect="finite")
         self.time_zero = anchor(self.time_plot)
         self.hovers = [Hover(self.plot), Hover(self.time_plot), Hover(self.sa_plot),
-                       Hover(self.timing_plot, self.timing_label), Hover(self.since_plot, self.since_label)]
+                       Hover(self.timing_plot, self.timing_label), Hover(self.since_plot, self.since_label),
+                       Hover(self.margin_plot, self.margin_label)]
         for pl, redraw in ((self.plot, self.show_plan), (self.time_plot, self.show_plan),
                            (self.timing_plot, self.draw_timing), (self.since_plot, self.draw_timing)):
             pl.getPlotItem().ctrl.logYCheck.toggled.connect(lambda _, r=redraw: r())  # bars and 0 follow log y
@@ -1311,6 +1329,13 @@ class MainWindow(QMainWindow):
         sd = h[i] if h is not None and i < len(h) else 0.0
         return f"events around {x:.0f}\ntime between events: {y:.3f} ± {sd:.3f} s"
 
+    def margin_label(self, item, i, x, y):
+        if item is not self.margin_curve:
+            return None
+        h = self.margin_bars.opts.get("sd")
+        sd = h[i] if h is not None and i < len(h) else 0.0
+        return f"events around {x:.0f}\nRF ready before the acquisition: {y:+.2f} ± {sd:.2f} ms"
+
     def clear_timing(self):
         """Timing, margins and the status line's counts start afresh; the trigger server keeps playing."""
         st = getattr(self, "served", None)
@@ -1353,13 +1378,27 @@ class MainWindow(QMainWindow):
         else:
             self.since_curve.setData([], [])
             self.since_bars.setData(x=np.array([]), y=np.array([]), height=np.array([]))
+        mrows = [(r["event"], r["margin"]) for r in rows if r.get("margin") is not None]
+        mgroups = [mrows[i:i + n] for i in range(0, len(mrows), n)]
+        if mgroups:
+            x = np.array([np.mean([e for e, _ in g]) for g in mgroups], float)
+            y = np.array([np.mean([v for _, v in g]) for g in mgroups])
+            sd = np.array([np.std([v for _, v in g]) for g in mgroups])
+            self.margin_curve.setData(x, y)
+            self.margin_bars.opts["sd"] = sd
+            self.margin_bars.setData(x=x, y=y, height=2 * sd)
+        else:
+            self.margin_curve.setData([], [])
+            self.margin_bars.setData(x=np.array([]), y=np.array([]), height=np.array([]))
         if rows:
             r = rows[-1]
             margins = [x["margin"] for x in rows if x.get("margin") is not None]
             note = (f"   {len(rows)} events. Last: {r['read']:.2f} + {r['make']:.2f} + "
                     f"{r['build']:.2f} + {r['rf']:.2f} = {r['total']:.2f} ms")
             if margins:
-                note += f"\n   RF ready before the next acquisition by: last {margins[-1]:+.1f} ms, least {min(margins):+.1f} ms"
+                recent = margins[-self.group.value():]  # the same number of events as each marker
+                note += (f"\n   RF ready before the next acquisition by:\n   mean {np.mean(recent):+.1f} ± "
+                         f"{np.std(recent):.1f} ms (last {len(recent)}),  last {margins[-1]:+.1f},  least {min(margins):+.1f} ms")
             self.timing_note.setText(note)
             self.timing_note.setToolTip("read event + make profile + FM/AM synthesis + card write = event to RF, on "
                                         "this computer, from the event's arrival. Margin (needs LabVIEW's t_start and "
