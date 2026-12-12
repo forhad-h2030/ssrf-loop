@@ -79,7 +79,8 @@ from mxg_driver import MxgDriver
 from rf_calibration import load_calibration
 from rf_profile import ROUNDING_DB, BinTiming, DriveError, Profile, build_waveforms, profile_to_drive
 from run_log import DATA_DIR, log_event, new_run_id, run_fields
-from profile_modes import CENTER_MHZ, NAMES, band_problem, describe, random_profile, sine_profile, single_profile
+from profile_modes import (CENTER_MHZ, NAMES, ORDERS, band_problem, describe, lines_profile, random_profile,
+                           sine_profile, single_profile)
 
 PORT = 11111
 ALLOWED = lab.ALLOWED  # address starts answered: the lab network, and this computer (tests)
@@ -254,7 +255,7 @@ class ProfileServer:
         self.event_run_s = None  # TRIG,<event>: RF off this long after the last event; None: until STOP
         self.gui = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # results to nmr_gui.py, after the RF changed
         self.last_event = self.last_event_t = None
-        self.mode = {"mode": "random", "freq_mhz": CENTER_MHZ, "span_khz": 100.0, "periods": 2.0}  # TRIG,<event>
+        self.mode = {"mode": "random", "freq_mhz": CENTER_MHZ, "span_khz": 100.0, "periods": 2.0, "order": "forward"}  # TRIG,<event>
         self.rng = np.random.default_rng()
 
     @property
@@ -265,8 +266,10 @@ class ProfileServer:
     def mode_text(self):
         m = self.mode
         if m["mode"] == "model":
-            return f"AI-inferred power profile ({self.model_name}), up to {self.level:g} dBm"
-        return describe(m["mode"], m["freq_mhz"], self.level, m["span_khz"], m["periods"])
+            text = f"AI-inferred power profile ({self.model_name}), up to {self.level:g} dBm"
+        else:
+            text = describe(m["mode"], m["freq_mhz"], self.level, m["span_khz"], m["periods"])
+        return text + (", played in reverse (high to low)" if m["order"] == "reverse" else "")
 
     def set_mode(self, change):
         """A mode change (the GUI's Apply): used from the next event. Returns what was refused, or None."""
@@ -282,6 +285,10 @@ class ProfileServer:
         for k in ("mode", "freq_mhz", "span_khz", "periods"):
             if k in change:
                 new[k] = change[k] if k == "mode" else float(change[k])
+        if "order" in change:
+            new["order"] = change["order"]
+        if new["order"] not in ORDERS:
+            return f"unknown order {new['order']!r} (forward or reverse)"
         if new["mode"] not in NAMES:
             return f"unknown mode {new['mode']!r}"
         if new["mode"] == "model" and self.model is None:
@@ -293,6 +300,15 @@ class ProfileServer:
         return None
 
     def make_profile(self, points):
+        """The bins in the order the card plays them: low to high frequency, or reversed (order)."""
+        freq, mw = self.made_profile(points)
+        if self.mode["order"] == "reverse":
+            order = np.argsort(freq)[::-1]
+        else:
+            order = np.argsort(freq, kind="stable")
+        return np.asarray(freq)[order], np.asarray(mw)[order]
+
+    def made_profile(self, points):
         m = self.mode
         if m["mode"] == "model":
             return self.power_model.predict(self.model, points, top_dbm=self.level)
@@ -300,6 +316,8 @@ class ProfileServer:
             return single_profile(m["freq_mhz"], self.level)
         if m["mode"] == "sine":
             return sine_profile(m["freq_mhz"], self.level, m["span_khz"], m["periods"])
+        if m["mode"] == "lines":
+            return lines_profile(m["freq_mhz"], self.level, m["span_khz"])
         return random_profile(self.rng, top_dbm=self.level)
 
     def load_model(self, path):
@@ -715,7 +733,9 @@ def main():
                    "model with --model, else random)")
     p.add_argument("--freq-mhz", type=float, default=CENTER_MHZ, help=f"single: the frequency; sine: the centre "
                    f"(default {CENTER_MHZ})")
-    p.add_argument("--span-khz", type=float, default=100.0, help="sine: the band, kHz (default 100)")
+    p.add_argument("--span-khz", type=float, default=100.0, help="sine, lines: the band, kHz (default 100)")
+    p.add_argument("--order", choices=ORDERS, default="forward",
+                   help="the order the bins are played: forward (low to high frequency) or reverse")
     p.add_argument("--periods", type=float, default=2.0, help="sine: full periods across the band (default 2)")
     p.add_argument("--gui-port", type=int, default=GUI_PORT,
                    help=f"TRIG,<event>: each event's results to nmr_gui.py on the sending computer (default {GUI_PORT}; 0: no)")
@@ -791,7 +811,7 @@ def main():
         if a.model:
             srv.load_model(a.model)
         problem = srv.set_mode({"mode": a.mode or ("model" if a.model else "random"), "freq_mhz": a.freq_mhz,
-                                "span_khz": a.span_khz, "periods": a.periods})
+                                "span_khz": a.span_khz, "periods": a.periods, "order": a.order})
         if problem:
             raise SystemExit(f"--mode: {problem}")
         print(f"LabVIEW's events (TRIG,<event>): {srv.mode_text()}")

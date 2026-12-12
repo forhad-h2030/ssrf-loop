@@ -5,11 +5,14 @@ import numpy as np
 
 CENTER_MHZ = 32.68
 HALF_SPAN_KHZ = 190.0  # the RF side drives 32.68 MHz +/- 200 kHz; stay a little inside
+BAND_HALF_KHZ = 200.0  # lines: may use the whole band, edges included
 SPACING_KHZ = 2.7  # random: bin spacing, as in the target profile
 BINS = 20
 DEPTH_DB = 15.0  # random: bins from the top - DEPTH_DB up to the top (the AM reaches about 18 dB below the strongest)
 MODES = ("random", "single", "sine")
-NAMES = {"model": "AI-inferred", "random": "random", "single": "single frequency", "sine": "sinusoidal"}  # as shown
+NAMES = {"model": "AI-inferred", "random": "random", "single": "single frequency", "sine": "sinusoidal",
+         "lines": "equal lines"}  # as shown (lines: RF side only)
+ORDERS = ("forward", "reverse")  # the order the card plays the bins: low to high frequency, or high to low
 
 
 def random_profile(rng, bins=BINS, top_dbm=1.0, depth_db=DEPTH_DB):
@@ -44,14 +47,22 @@ def sine_profile(freq_mhz, top_dbm, span_khz, periods, bins=BINS):
     return freq, 10 ** (top_dbm / 10) * (0.1 + 0.9 * s)
 
 
+def lines_profile(freq_mhz, top_dbm, span_khz, bins=BINS):
+    """bins lines of equal power, evenly spaced from freq - span/2 to freq + span/2 (both ends included)."""
+    return freq_mhz + np.linspace(-span_khz / 2, span_khz / 2, bins) / 1e3, np.full(bins, 10 ** (top_dbm / 10))
+
+
 def band_problem(mode, freq_mhz, span_khz, periods):
     """Why these settings cannot be played (None if they can): inside the band, span and periods above 0."""
     if mode == "sine" and (span_khz <= 0 or periods <= 0):
         return "span and periods must be above 0"
-    if mode not in ("single", "sine"):
+    if mode == "lines" and span_khz <= 0:
+        return "span must be above 0"
+    if mode not in ("single", "sine", "lines"):
         return None
-    lo, hi = CENTER_MHZ - HALF_SPAN_KHZ / 1e3, CENTER_MHZ + HALF_SPAN_KHZ / 1e3
-    half = span_khz / 2e3 if mode == "sine" else 0.0
+    edge = BAND_HALF_KHZ if mode == "lines" else HALF_SPAN_KHZ
+    lo, hi = CENTER_MHZ - edge / 1e3, CENTER_MHZ + edge / 1e3
+    half = span_khz / 2e3 if mode in ("sine", "lines") else 0.0
     if not (lo - 1e-9 <= freq_mhz - half and freq_mhz + half <= hi + 1e-9):
         return f"{freq_mhz - half:.4f} to {freq_mhz + half:.4f} MHz is outside {lo:.3f} to {hi:.3f} MHz"
     return None
@@ -64,4 +75,7 @@ def describe(mode, freq_mhz, top_dbm, span_khz, periods, depth_db=DEPTH_DB):
         return f"sinusoidal: {freq_mhz:.4f} MHz +/- {span_khz / 2:g} kHz, {periods:g} periods, peak {top_dbm:g} dBm"
     if mode == "random":
         return f"random (blocks of bins, {top_dbm - depth_db:g} to {top_dbm:g} dBm)"
+    if mode == "lines":
+        return (f"{BINS} equal lines, {freq_mhz - span_khz / 2e3:.4f} to {freq_mhz + span_khz / 2e3:.4f} MHz, "
+                f"{span_khz / (BINS - 1):.2f} kHz apart, each {top_dbm:g} dBm")
     return f"{mode}, up to {top_dbm:g} dBm"

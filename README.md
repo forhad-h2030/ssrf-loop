@@ -52,8 +52,12 @@ model puts more power where the NMR signal is lower; one prediction takes about 
 ## Running
 
 1. **RF computer:** `cd rf && python gui_run_power_profile.py`.
-   - **events →** chooses each event's profile: AI-inferred, random, single frequency or sinusoidal (with frequency,
-     span, periods). **Apply mode** changes it while the server runs, from the next event.
+   - **events →** chooses each event's profile: AI-inferred, random, single frequency, sinusoidal (with frequency,
+     span, periods) or equal lines. **forward / reverse** is the order the card plays the bins (low to high
+     frequency, or high to low). **Apply mode** changes them while the server runs, from the next event.
+   - **equal lines** checks the drive: 20 lines of the same power over the span (400 kHz around 32.68 MHz, 21 kHz
+     apart). Measured forward and reverse, every line should read the same; power that moves with the order is a
+     drive timing error.
    - **level** is the top power of every profile (1 dBm by default).
    - **run** turns the RF off when no new event has come for that long (each event starts it again); **until
      Stop** keeps the last profile on.

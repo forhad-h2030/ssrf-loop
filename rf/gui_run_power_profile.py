@@ -50,7 +50,7 @@ from mxg_driver import MxgDriver
 from rf_calibration import load_calibration, save_offset
 from rf_profile import PROFILES_DIR, BinTiming, DriveError, build_waveforms, profile_to_drive, read_profile
 from run_log import DATA_DIR as RUN_DATA_DIR, hold_fields, log_event, new_run_id, run_fields
-from profile_modes import CENTER_MHZ, HALF_SPAN_KHZ, NAMES as MODE_NAMES
+from profile_modes import BAND_HALF_KHZ, CENTER_MHZ, HALF_SPAN_KHZ, NAMES as MODE_NAMES, ORDERS
 from tcp_run_power_profile import MONITOR_PORT  # noqa: E402
 
 SWEEP_SCRIPT = Path(__file__).resolve().parent / "tools" / "tinysa_sweeps.py"
@@ -183,8 +183,13 @@ def bin_steps(freq_mhz, values):
     f, y = np.asarray(freq_mhz)[order], np.asarray(values)[order]
     gaps = np.diff(f)
     gaps = gaps[gaps > 1e-9]  # bins at the same frequency (a single frequency profile) have no gap between them
-    half = gaps.min() / 2 if len(gaps) else 0.001
+    half = min(gaps.min() / 2, 0.00135) if len(gaps) else 0.001  # widely spaced bins: narrow bars, gaps between
     xs, ys = [], []
+    if len(gaps) and gaps.min() / 2 > half:  # separate lines (equal lines): each a bar from 0, easy to see
+        for fi, yi in zip(f, y):
+            xs += [fi - half, fi - half, fi + half, fi + half, np.nan]
+            ys += [0.0, yi, yi, 0.0, np.nan]
+        return np.array(xs), np.array(ys)
     for i in range(len(f)):
         if i and f[i] - f[i - 1] > 3 * half:
             xs.append(np.nan)
@@ -317,12 +322,18 @@ class MainWindow(QMainWindow):
         self.trig_mode = QComboBox()  # how LabVIEW's events become profiles here
         self.trig_mode.addItems(list(MODE_NAMES.values()))
         self.trig_mode.setToolTip(f"each event's profile: the model ({MODEL_FILE.name} in model/, copied here by hand), "
-                                  "or random, single frequency, sinusoidal; all up to the level")
+                                  "or random, single frequency, sinusoidal, equal lines (20 lines of the same power "
+                                  "over the span: a check of the drive, forward against reverse); all up to the level")
         lo, hi = CENTER_MHZ - HALF_SPAN_KHZ / 1e3, CENTER_MHZ + HALF_SPAN_KHZ / 1e3
         self.trig_freq = spin(lo, hi, CENTER_MHZ, 4, " MHz", 0.001)
-        self.trig_freq.setToolTip("single: the frequency; sinusoidal: the centre")
-        self.trig_span = spin(1.0, 2 * HALF_SPAN_KHZ, 100.0, 1, " kHz", 10.0)
-        self.trig_span.setToolTip("sinusoidal: the band")
+        self.trig_freq.setToolTip("single: the frequency; sinusoidal, equal lines: the centre")
+        self.trig_span = spin(1.0, 2 * BAND_HALF_KHZ, 100.0, 1, " kHz", 10.0)
+        self.trig_span.setToolTip(f"sinusoidal: the band (up to {2 * HALF_SPAN_KHZ:g} kHz); equal lines: first to "
+                                  f"last line (up to {2 * BAND_HALF_KHZ:g} kHz, the whole band)")
+        self.trig_order = QComboBox()
+        self.trig_order.addItems(list(ORDERS))
+        self.trig_order.setToolTip("the order the card plays the bins: forward = low to high frequency, reverse = high "
+                                   "to low. If the drive is right, every line measures the same either way")
         self.trig_periods = spin(0.1, 10.0, 2.0, 1, "", 0.5)
         self.trig_periods.setToolTip("sinusoidal: full sine periods across the band")
         self.mode_btn = QPushButton("Apply mode")
@@ -369,7 +380,7 @@ class MainWindow(QMainWindow):
                      labelled("pass", self.pass_us), labelled(self.reverse, self.keep_average),
                      labelled("run", self.seconds), labelled("FM offset", self.offset, self.offset_from),
                      labelled(self.hold_btn, "line at", self.measured, self.save_offset_btn),
-                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled("events ->", self.trig_mode, self.trig_freq, "span", self.trig_span, "periods", self.trig_periods,
+                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled("events ->", self.trig_mode, self.trig_freq, "span", self.trig_span, "periods", self.trig_periods, self.trig_order,
                               self.mode_btn),
                      labelled("level", self.server_dbm, self.expert, self.server_btn),
                      labelled("show", *self.show_boxes.values()),
@@ -519,7 +530,7 @@ class MainWindow(QMainWindow):
         return {"profile": self.profile, "bin_us": self.bin_us, "pass_us": self.pass_us, "reverse": self.reverse,
                 "keep_average": self.keep_average, "seconds": self.seconds, "show_as": self.show_as, "unit": self.unit, "server_dbm": self.server_dbm,
                 "trig_mode": self.trig_mode, "trig_freq": self.trig_freq, "trig_span": self.trig_span,
-                "trig_periods": self.trig_periods,
+                "trig_periods": self.trig_periods, "trig_order": self.trig_order,
                 **{f"show_{k}": b for k, b in self.show_boxes.items()},
                 "sa_center": self.sa_center, "sa_span": self.sa_span, "sa_points": self.sa_points,
                 "sa_rbw": self.sa_rbw, "sa_average": self.sa_average, "sa_unit": self.sa_unit,
@@ -797,18 +808,22 @@ class MainWindow(QMainWindow):
 
     def trig_fields(self, *_):
         key = self.trig_key()
-        self.trig_freq.setEnabled(key in ("single", "sine"))
-        for w in (self.trig_span, self.trig_periods):
-            w.setEnabled(key == "sine")
+        self.trig_freq.setEnabled(key in ("single", "sine", "lines"))
+        self.trig_span.setEnabled(key in ("sine", "lines"))
+        self.trig_periods.setEnabled(key == "sine")
+        self.trig_order.setEnabled(key != "single")
+        if key == "lines" and self.trig_span.value() <= 2 * HALF_SPAN_KHZ:
+            self.trig_span.setValue(2 * BAND_HALF_KHZ)  # the 20 lines over the whole band, unless set otherwise
 
     def trig_settings(self):
         return {"mode": self.trig_key(), "freq_mhz": round(self.trig_freq.value(), 6),
-                "span_khz": self.trig_span.value(), "periods": self.trig_periods.value()}
+                "span_khz": self.trig_span.value(), "periods": self.trig_periods.value(),
+                "order": self.trig_order.currentText()}
 
     def trig_args(self):
         t = self.trig_settings()
         return ["--mode", t["mode"], "--freq-mhz", f"{t['freq_mhz']:g}", "--span-khz", f"{t['span_khz']:g}",
-                "--periods", f"{t['periods']:g}"]
+                "--periods", f"{t['periods']:g}", "--order", t["order"]]
 
     def server_run_time(self):
         """The run time changed while the server runs: from now, RF off this long after the last event."""
