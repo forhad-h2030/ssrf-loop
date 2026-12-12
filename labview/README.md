@@ -14,5 +14,27 @@ the file. The array lacks the file's first 2 header numbers; the server fills th
 - **Address and port:** the RF computer, port `11111` (the Trigger server started by the RF GUI). For the older
   path (profile made on the NMR computer by `nmr/nmr_send_power_profile.py --on-event`): `127.0.0.1`, port `11112`.
 
+## Margin: was the RF ready before the next acquisition?
+
+Optional, adds no delay. Two times from **High Resolution Relative Seconds** (seconds, µs resolution) go at the end
+of the line, after a semicolon:
+
+    TRIG,<event numbers>(end of line);<t_start>,<t_send>
+
+- `t_start`, in NMRFMswitch.vi: inside the # of Sweeps loop, read it just before the frequency-step loop ("Set D/A
+  converters, collect data, step frequency upwards") and wire it into that loop's border, so it is read before the
+  first ADC read (Netburner_cntlTCP.vi). Write it to a new global **Sweep start (s)** (DBL, in Global 2.vi).
+  SaveData.vi is not changed.
+- `t_send`, in SendRFTrigger.vi: High Resolution Relative Seconds. Format Into String `;%.6f,%.6f` with the
+  global's value (t_start) and t_send, and wire it as a third input of the existing Concatenate Strings (after
+  `TRIG,` and the numbers). Nothing else changes: the end of line that Array To Spreadsheet String puts after the
+  numbers may stay, and no end of line is needed after the times.
+
+The RF server matches the two clocks from `t_send` and the arrival times (to about 0.3 ms), then reports for each
+event the **margin**: from the previous profile being wholly at the card's output (card write, plus the samples
+queued in the card, plus one pass) to this event's acquisition start. Negative means the acquisition began on the
+old profile. It shows in the RF GUI's timing panel, in amber on its status line, and as `margin_ms=` in the
+server's messages. Lines without the semicolon part play as before.
+
 An unreachable address costs at most the 50 ms timeout per event; errors are cleared, so the NMR program is not
 affected.

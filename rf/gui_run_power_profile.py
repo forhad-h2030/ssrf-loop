@@ -80,6 +80,7 @@ TIMING_STEPS = [("read", "read event", "#56B4E9"), ("make", "make profile (AI-in
 PLAY_LINE = re.compile(r"^answer: OK playing .*?run (\S+?),.*?(RF switched on|updated in place|reloaded), "
                        r"RF on it ([\d.]+) ms after the message")  # a profile played on arrival (client --watch)
 REFUSED_LINE = re.compile(r"^\S+ TRIG from \S+: (event \S+ refused: .*|.*RF unchanged)$")  # TRIG,<event> not played
+LATE_LINE = re.compile(r"STARTED BEFORE RF READY \((\d+) so far\)")  # an acquisition began on the old profile
 MISSED_LINE = re.compile(r"nothing armed, RF unchanged \((\d+) missed of (\d+)\)")
 SETTINGS = ("ssrf-loop", "gui_run_power_profile")  # Qt's per-user store (registry on Windows), not a file here
 
@@ -1124,11 +1125,18 @@ class MainWindow(QMainWindow):
                 ev = json.loads(bytes(data))
             except ValueError:
                 continue
+            if "points" not in ev:  # only the margin of an event already received (its times came after its line)
+                for row in reversed(self.event_times):
+                    if row["event"] == ev.get("event"):
+                        row["margin"] = ev.get("margin_ms")
+                        self.timing_drawn = -1  # redraw the note
+                        break
+                continue
             self.last_event = ev
             st = ev.get("steps") or {}
             if st.get("total") is not None:
                 row = {k: st.get(k) for k, _, _ in TIMING_STEPS}
-                row.update(event=ev["event"], since=ev.get("since"))
+                row.update(event=ev["event"], since=ev.get("since"), margin=ev.get("margin_ms"))
                 self.event_times.append(row)
 
     def draw_event(self):
@@ -1203,10 +1211,17 @@ class MainWindow(QMainWindow):
             self.since_bars.setData(x=np.array([]), y=np.array([]), height=np.array([]))
         if rows:
             r = rows[-1]
-            self.timing_note.setText(f"   {len(rows)} events. Last: {r['read']:.2f} + {r['make']:.2f} + "
-                                     f"{r['build']:.2f} + {r['rf']:.2f} = {r['total']:.2f} ms")
+            margins = [x["margin"] for x in rows if x.get("margin") is not None]
+            note = (f"   {len(rows)} events. Last: {r['read']:.2f} + {r['make']:.2f} + "
+                    f"{r['build']:.2f} + {r['rf']:.2f} = {r['total']:.2f} ms")
+            if margins:
+                note += f"\n   RF ready before the next acquisition by: last {margins[-1]:+.1f} ms, least {min(margins):+.1f} ms"
+            self.timing_note.setText(note)
             self.timing_note.setToolTip("read event + make profile + FM/AM synthesis + card write = event to RF, on "
-                                        "this computer, from the event's arrival")
+                                        "this computer, from the event's arrival. Margin (needs LabVIEW's t_start and "
+                                        "t_send in the message): from the profile being wholly at the card's output "
+                                        "to the next event's acquisition start; below 0 the acquisition began on the "
+                                        "old profile. About +/- 0.3 ms (network time).")
         else:
             self.timing_note.setText("   no events yet")
 
@@ -1279,6 +1294,9 @@ class MainWindow(QMainWindow):
             if not line.strip():
                 continue
             self.log.appendPlainText(line)
+            late = LATE_LINE.search(line)
+            if late:
+                st["late"] = int(late.group(1))
             m = PLAYED_LINE.search(line)
             if m:
                 st["triggers"] += 1
@@ -1323,7 +1341,9 @@ class MainWindow(QMainWindow):
                 text += f",  {st['missed']} missed triggers"
             if refused:
                 text += f",  {refused} not played (last: {st['refused_why']})"
-        self.say_status(text, WARN_COLOR if st["missed"] or refused else INK)
+            if st.get("late"):
+                text += f",  {st['late']} started recording before the RF was ready"
+        self.say_status(text, WARN_COLOR if st["missed"] or refused or st.get("late") else INK)
         if self.show_boxes["profile"].isChecked() and st["run"] and st["run"] != st["shown"]:
             self.show_played(st["run"])
         if self.show_boxes["timing"].isChecked() and len(self.event_times) != self.timing_drawn:

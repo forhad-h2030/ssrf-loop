@@ -103,6 +103,11 @@ class MxgDriver:
                                              samps_per_chan=wave.shape[1])
         self.task.write(wave, auto_start=False)
         self.task.start()
+        try:  # samples waiting in the card's output memory: a new pass reaches the output only after them
+            queued = int(self.task.out_stream.output_onbrd_buf_size)
+        except Exception:
+            queued = 4095  # PCIe-6321: 8191-sample AO memory shared by the 2 channels
+        self.queue_s = queued / self.setup.rate_hz
 
     def _stop_card(self):
         if self.task is not None:

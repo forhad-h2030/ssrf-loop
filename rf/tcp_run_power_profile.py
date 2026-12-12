@@ -25,6 +25,11 @@ Triggered mode (the NMR program says when each event is done, the profile is alr
                                           for the client to work out the difference between the two clocks.
 LabVIEW may send the event itself, to be made into a profile here (--mode):
     TRIG,<event numbers>                  one line, no EOT, no answer: SaveData.vi's numbers (header, then points).
+    TRIG,<event numbers>;<t_start>,<t_send>  the same, with LabVIEW's clock (High Resolution Relative Seconds) at
+                                          the start of this event's acquisition and just before sending: the server
+                                          then reports each event's margin (acquisition start - RF ready). The
+                                          ;<t_start>,<t_send> part may also come after the line end (LabVIEW's
+                                          Array To Spreadsheet String ends with one), with or without its own.
                                           Its profile is made at once and played: by the model (--mode model, with
                                           --model power_model.pth, model/power_model.py), or random, single, sine
                                           (profile_modes.py), never above the level (--fixed-cw, else --max-dbm).
@@ -56,6 +61,7 @@ Every profile received is saved in data/from_nmr/<run id>.csv and logged in the 
 Only computers on the lab network (ALLOWED) are answered. Do not run the GUI at the same time: one program drives the MXG.
 """
 import argparse
+from collections import deque
 import ctypes
 import json
 import os
@@ -214,6 +220,7 @@ class DryRunMxg:
 
     def __init__(self, setup, say):
         self.setup, self.say, self.samples = setup, say, 0
+        self.queue_s = 4095 / setup.rate_hz  # as the PCIe-6321's output memory would hold
 
     def configure_mxg(self, cw_dbm, calibration):
         self.say(f"[dry run] MXG: CW {self.setup.center_mhz:g} MHz - offset {calibration.fm_offset_khz:+.2f} kHz, {cw_dbm:.2f} dBm")
@@ -253,6 +260,10 @@ class ProfileServer:
         self.gui_port, self.monitor_port = GUI_PORT, MONITOR_PORT
         self.monitor = True  # off: no results are sent (the GUI's monitor switch)
         self.event_run_s = None  # TRIG,<event>: RF off this long after the last event; None: until STOP
+        self.clock_diffs = deque(maxlen=300)  # arrival (here) - t_send (LabVIEW): the smallest is the clock difference
+        self.ready_at = None  # when the last profile played was wholly at the card's output (here, perf_counter)
+        self.late = 0  # events whose acquisition started before the profile before them was ready
+        self.awaiting_stamps = None  # the last event played, if its ;<t_start>,<t_send> may still follow its line
         self.gui = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # results to nmr_gui.py, after the RF changed
         self.last_event = self.last_event_t = None
         self.mode = {"mode": "random", "freq_mhz": CENTER_MHZ, "span_khz": 100.0, "periods": 2.0, "order": "forward"}  # TRIG,<event>
@@ -333,7 +344,8 @@ class ProfileServer:
 
     def event_trigger(self, text, peer, t_trig):
         """TRIG,<event>: its profile is made by the mode (the model, or random, single, sine) and played at once.
-        No answer; the NMR GUI hears of it."""
+        No answer; the NMR GUI hears of it. With ;<t_start>,<t_send> the margin is worked out too."""
+        text, _, stamps = text.partition(";")
         ev = event_from_numbers(text)
         clock = time.strftime("%H:%M:%S")
         if ev is None:
@@ -356,13 +368,21 @@ class ProfileServer:
             t_built = now()
             how, t_on = self.put_on(st)
             steps.update(build=(t_built - t_pred) * 1e3, rf=(t_on - t_built) * 1e3, total=(t_on - t_trig) * 1e3)
+            margin = self.margin(stamps, t_trig, self.ready_at)  # this acquisition against the profile before it
+            self.awaiting_stamps = None if stamps else {"event": number, "t_trig": t_trig, "ready": self.ready_at,
+                                                        "peer": peer}
+            self.ready_at = t_on + getattr(self.mxg, "queue_s", 0.0) + st["drive"].pass_us / 1e6
+            if margin is not None and margin < 0:
+                self.late += 1
             self.say(f"{clock} TRIG from {peer}: PLAYED event {number}: {self.describe(st)}, {how}, RF on it "
                      f"{steps['total']:.1f} ms after the trigger | read_ms={steps['read']:.3f} "
                      f"make_ms={steps['make']:.3f} build_ms={steps['build']:.3f} card_ms={steps['rf']:.3f} "
-                     f"total_ms={steps['total']:.3f} mode={self.mode['mode']}")
+                     f"total_ms={steps['total']:.3f} mode={self.mode['mode']}"
+                     + (f" margin_ms={margin:+.2f}" + (f" STARTED BEFORE RF READY ({self.late} so far)" if margin < 0
+                                                       else "") if margin is not None else ""))
             how = {"updated in place": "in place", "RF switched on": "RF on"}.get(how, how)
         except Refused as e:
-            how = "refused"
+            how, margin = "refused", None
             self.say(f"{clock} TRIG from {peer}: event {number} refused: {e}")
         skipped = number - self.last_event - 1 if self.last_event is not None else 0
         since = time.time() - self.last_event_t if self.last_event_t else None
@@ -377,6 +397,7 @@ class ProfileServer:
                     "skipped": skipped, "since": since, "points": [round(v, 4) for v in ev["points"]],
                     "freq_mhz": [round(v, 6) for v in m["freq"]],
                     "dbm": [round(float(v), 3) for v in 10 * np.log10(mw)], "steps": steps,
+                    "margin_ms": margin, "late": self.late,
                     "center_mhz": ev["header"][4], "step_mhz": ev["header"][5]}).encode()
             except ValueError:
                 packet = None
@@ -385,6 +406,41 @@ class ProfileServer:
                     self.gui.sendto(packet, target)
                 except OSError:
                     pass
+
+    def event_stamps(self, stamps):
+        """;<t_start>,<t_send> after the event's line (LabVIEW sends the numbers' line end first): the margin of the
+        event just played, reported on a line and to the GUIs of its own."""
+        waiting, self.awaiting_stamps = self.awaiting_stamps, None
+        if waiting is None:
+            return
+        margin = self.margin(stamps, waiting["t_trig"], waiting["ready"])
+        if margin is None:
+            return
+        if margin < 0:
+            self.late += 1
+        self.say(f"{time.strftime('%H:%M:%S')} event {waiting['event']}: margin_ms={margin:+.2f}"
+                 + (f" STARTED BEFORE RF READY ({self.late} so far)" if margin < 0 else ""))
+        targets = [(waiting["peer"], self.gui_port)] if self.gui_port else []
+        targets += [("127.0.0.1", self.monitor_port)] if self.monitor_port else []
+        packet = json.dumps({"event": waiting["event"], "margin_ms": margin, "late": self.late}).encode()
+        for target in targets if self.monitor else []:
+            try:
+                self.gui.sendto(packet, target)
+            except OSError:
+                pass
+
+    def margin(self, stamps, t_arrived, ready_at):
+        """ms from the moment the last profile was wholly at the card's output to the start of this event's acquisition
+        (LabVIEW's t_start on this computer's clock). Negative: the acquisition began on the old profile. None without
+        stamps, before 5 events have matched the clocks, or with no profile playing before this event."""
+        try:
+            t_start, t_send = (float(v) for v in stamps.split(","))
+        except ValueError:
+            return None
+        self.clock_diffs.append(t_arrived - t_send)  # = clock difference + network time; the smallest is the closest
+        if len(self.clock_diffs) < 5 or ready_at is None:
+            return None
+        return (t_start + min(self.clock_diffs) - ready_at) * 1e3
 
     @property
     def running(self):
@@ -592,7 +648,7 @@ class ProfileServer:
         run, fields, seconds = self.run_id, self.fields, now() - self.on_since
         self.mxg.stop()
         self.records.append(lambda: log_event("off", run, **fields))
-        self.run_id = self.fields = self.off_at = self.cw_dbm = None
+        self.run_id = self.fields = self.off_at = self.cw_dbm = self.ready_at = None
         self.say(f"RF off ({why}), run {run} after {seconds:.1f} s")
         self.finish_waiting(f"FINISHED run {run}, RF on {seconds:.1f} s")
         self.do_records()
@@ -617,10 +673,14 @@ def connection(server, soc, peer, stop, say):
     try:
         while not stop.is_set():
             line, rest, alive = ReceiveLineStop(soc, stop, rest)  # checks stop every second
-            if line is None and not alive and rest.strip().upper().startswith(b"TRIG,"):
+            if line is None and not alive and (rest.strip().upper().startswith(b"TRIG,") or rest.strip().startswith(b";")):
                 line, rest = rest.decode("utf-8", errors="replace"), b""  # LabVIEW closed without a line end
             elif line is None:
                 break  # the client hung up (or the server stops)
+            if not lines and line.strip().startswith(";"):  # the times after an event's line: its margin
+                with server.lock:
+                    server.event_stamps(line.strip()[1:])
+                continue
             if not lines and line.strip().upper() == "PING":  # clock check: answered at once, outside the lock
                 answer(soc, f"PONG {now():.6f}", lambda s: None)
                 continue
