@@ -180,6 +180,113 @@ def style_plot(plot, bottom, left):
     plot.getAxis("left").setWidth(92)  # room for the bigger tick numbers and the title beside them
 
 
+def anchor(plot):
+    """An invisible point that only keeps its value inside the plot's automatic range (a range set by hand stays)."""
+    item = plot.plot([], [], pen=None, symbol="o", symbolSize=1, symbolPen=None, symbolBrush=None)
+    item.anchor_only = True  # the mouse readout skips it
+    return item
+
+
+class Hover:
+    """The values under the mouse: the nearest point of a curve (within 15 pixels), with a dot on it; elsewhere in the
+    plot the cursor's own x and y. A click pins the values where they are; the next click lets them follow again.
+    label(item, i, x, y) may give the point's text (default: the axes' names). Values are real ones on a log axis too
+    (right-click > Plot Options > Transforms > Log Y)."""
+
+    def __init__(self, plot, label=None):
+        self.plot, self.label = plot, label
+        item = plot.getPlotItem()
+        self.vb = item.vb
+        self.tip = pg.TextItem("", color=INK, fill=pg.mkBrush(255, 255, 255, 230), border=pg.mkPen("#8a93a3"))
+        self.tip.setZValue(20)
+        self.dot = pg.ScatterPlotItem(size=10, brush=pg.mkBrush(DRIVE_COLOR), pen=None)
+        self.dot.setZValue(19)
+        item.addItem(self.tip, ignoreBounds=True)  # never part of the plot's range
+        item.addItem(self.dot, ignoreBounds=True)
+        self.pinned = False
+        plot.scene().sigMouseMoved.connect(self.moved)
+        plot.scene().sigMouseClicked.connect(self.clicked)
+
+    def clicked(self, ev):
+        if ev.button() != Qt.MouseButton.LeftButton:
+            return
+        inside = self.vb.sceneBoundingRect().contains(ev.scenePos())
+        if self.pinned or not inside:
+            self.pinned = False  # follow the mouse again
+            self.tip.border = pg.mkPen("#8a93a3")
+            self.moved(ev.scenePos())
+            return
+        self.moved(ev.scenePos())
+        self.pinned = bool(self.tip.textItem.toPlainText())
+        if self.pinned:
+            self.tip.border = pg.mkPen(DRIVE_COLOR, width=2)  # a pinned readout has a coloured frame
+            self.tip.update()
+
+    def logs(self):
+        ctrl = self.plot.getPlotItem().ctrl
+        return ctrl.logXCheck.isChecked(), ctrl.logYCheck.isChecked()
+
+    def names(self):
+        return (self.plot.getAxis("bottom").labelText or "x", self.plot.getAxis("left").labelText or "y")
+
+    def hide(self):
+        self.tip.setText("")
+        self.dot.setData([], [])
+
+    def moved(self, pos):
+        if self.pinned:
+            return
+        if not self.plot.isVisible() or not self.vb.sceneBoundingRect().contains(pos):
+            self.hide()
+            return
+        m = self.vb.mapSceneToView(pos)
+        pw, ph = self.vb.viewPixelSize()
+        best = None
+        for item in self.plot.getPlotItem().listDataItems():
+            if item is self.dot or not item.isVisible() or getattr(item, "anchor_only", False):
+                continue
+            x, y = item.getData()
+            if x is None or y is None or len(x) == 0:
+                continue
+            x, y = np.asarray(x, float), np.asarray(y, float)
+            ok = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+            if not len(ok):
+                continue
+            d = np.hypot((x[ok] - m.x()) / pw, (y[ok] - m.y()) / ph)
+            j = int(np.argmin(d))
+            if best is None or d[j] < best[0]:
+                best = (d[j], item, int(ok[j]), x[ok[j]], y[ok[j]])
+        xname, yname = self.names()
+        logx, logy = self.logs()
+        real = lambda v, log: 10 ** v if log else v  # on a log axis the plot's own numbers are log10 of the values
+        if best is not None and best[0] <= 15:
+            _, item, i, x, y = best
+            rx, ry = real(x, logx), real(y, logy)
+            text = self.label(item, i, rx, ry) if self.label else None
+            text = text or f"{xname}: {rx:.6g}\n{yname}: {ry:.4g}"
+            self.dot.setData([x], [y])
+        else:  # no point near: where the cursor is
+            x, y = m.x(), m.y()
+            text = f"{xname}: {real(x, logx):.6g}\n{yname}: {real(y, logy):.4g}"
+            self.dot.setData([], [])
+        (x0, x1), _ = self.vb.viewRange()
+        self.tip.setAnchor((1, 1) if x > (x0 + x1) / 2 else (0, 1))  # inward, so it stays inside the plot
+        self.tip.setPos(x, y)
+        self.tip.setText(text)
+
+
+def set_bars(plot, bars, x, y, sd):
+    """Error bars of mean ± sd that also sit right on a log y axis (pyqtgraph's bars do not follow log mode)."""
+    if not plot.getPlotItem().ctrl.logYCheck.isChecked():
+        bars.setData(x=x, y=y, height=2 * sd)
+        return
+    with np.errstate(divide="ignore", invalid="ignore"):
+        top, mid = np.log10(y + sd), np.log10(y)
+        bottom = np.log10(np.where(y - sd > 0, y - sd, y / 10))  # below 0 cannot be shown: a decade down instead
+    ok = np.isfinite(top) & np.isfinite(mid) & np.isfinite(bottom)
+    bars.setData(x=x[ok], y=mid[ok], top=(top - mid)[ok], bottom=(mid - bottom)[ok])
+
+
 def bin_steps(freq_mhz, values):
     """Step line: each bin a flat segment over its own width, in frequency order; a gap between bins breaks the line."""
     order = np.argsort(freq_mhz)
@@ -416,6 +523,7 @@ class MainWindow(QMainWindow):
         self.plot = pg.PlotWidget()
         style_plot(self.plot, "frequency (MHz)", "power (mW)")
         self.curve = self.plot.plot(pen=pg.mkPen(DRIVE_COLOR, width=2), connect="finite")
+        self.zero = anchor(self.plot)  # keeps 0 in the automatic range (mW): heights compare
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["MHz", "level dBm", "weight", "µs", "FM V", "AM V", "over a pass dBm"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -431,7 +539,11 @@ class MainWindow(QMainWindow):
         self.group.valueChanged.connect(lambda _: self.draw_timing())
         self.timing_note = QLabel("")
         self.timing_note.setStyleSheet(f"color: {INK_2};")
-        tl.addWidget(labelled("each marker: mean ± spread of", self.group, "events", self.timing_note))
+        self.clear_btn = QPushButton("Clear")
+        self.clear_btn.setToolTip("Start the timing, the margins and the counts on the status line afresh "
+                                  "(the trigger server keeps playing)")
+        self.clear_btn.clicked.connect(self.clear_timing)
+        tl.addWidget(labelled("each marker: mean ± spread of", self.group, "events", self.clear_btn, self.timing_note))
         self.timing_plot = pg.PlotWidget()
         style_plot(self.timing_plot, "event number", "ms")
         key_line = QLabel("   ".join(f'<span style="color:{c}; font-size:14pt;">&#9679;</span> {n}'
@@ -465,6 +577,7 @@ class MainWindow(QMainWindow):
         self.event_xy = (np.array([]), np.array([]))
         self.event_plot.scene().sigMouseMoved.connect(self.hover_event)
         self.build_tinysa_panel()
+        self.count_base = {}  # the counts at the last Clear
         self.panels = {}
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
@@ -500,6 +613,12 @@ class MainWindow(QMainWindow):
         self.time_plot = pg.PlotWidget()
         style_plot(self.time_plot, "frequency (MHz)", "µs per bin")
         self.time_curve = self.time_plot.plot(pen=pg.mkPen(LINE_COLOR, width=2), connect="finite")
+        self.time_zero = anchor(self.time_plot)
+        self.hovers = [Hover(self.plot), Hover(self.time_plot), Hover(self.sa_plot),
+                       Hover(self.timing_plot, self.timing_label), Hover(self.since_plot, self.since_label)]
+        for pl, redraw in ((self.plot, self.show_plan), (self.time_plot, self.show_plan),
+                           (self.timing_plot, self.draw_timing), (self.since_plot, self.draw_timing)):
+            pl.getPlotItem().ctrl.logYCheck.toggled.connect(lambda _, r=redraw: r())  # bars and 0 follow log y
         self.side = QTabWidget()
         self.side.currentChanged.connect(lambda i: i == 1 and self.side.setTabText(1, "Messages"))
         self.side.addTab(self.time_plot, "Time per bin")
@@ -664,13 +783,11 @@ class MainWindow(QMainWindow):
         self.curve.setData(xs, ys)
         tx, ty = bin_steps(d.freq_mhz, d.bin_us_each)
         self.time_curve.setData(tx, ty)
-        self.time_plot.enableAutoRange(axis="x")
-        self.time_plot.setYRange(0, np.nanmax(ty) * 1.15)
+        lin = not self.time_plot.getPlotItem().ctrl.logYCheck.isChecked()  # 0 has no place on a log axis
+        self.time_zero.setData([tx[0]] if lin else [], [0.0] if lin else [])  # the automatic range starts at 0; a range set by hand stays
         self.time_plot.setTitle(f"time per bin (step included), pass {d.pass_us / 1e3:.3f} ms", color=INK_2, size="10pt")
-        if in_mw:  # power in mW from 0, so heights compare
-            self.plot.setYRange(0, np.nanmax(ys) * 1.08)
-        else:
-            self.plot.enableAutoRange(axis="y")
+        zero = in_mw and not self.plot.getPlotItem().ctrl.logYCheck.isChecked()
+        self.zero.setData([xs[0]] if zero else [], [0.0] if zero else [])  # mW from 0 (while the range is automatic)
         what = "power over a pass" if self.show_as.currentText() == "power over a pass" else "level on bin"
         self.plot.setLabel("left", f"{what} ({'mW' if in_mw else 'dBm'})", **{"font-size": AXIS_LABEL})
         self.table.setRowCount(len(d.freq_mhz))
@@ -1180,6 +1297,31 @@ class MainWindow(QMainWindow):
         self.event_tip.setAnchor((1, 1) if right else (0, 1))
         self.event_tip.setPos(f[i], y[i])
 
+    def timing_label(self, item, i, x, y):
+        for key, (curve, bars) in self.timing_curves.items():
+            if curve is item:
+                sd = bars.opts["sd"][i] if bars.opts.get("sd") is not None and i < len(bars.opts["sd"]) else 0.0
+                return f"events around {x:.0f} (mean of up to {self.group.value()})\n{item.name()}: {y:.2f} ± {sd:.2f} ms"
+        return None
+
+    def since_label(self, item, i, x, y):
+        if item is not self.since_curve:
+            return None
+        h = self.since_bars.opts.get("sd")
+        sd = h[i] if h is not None and i < len(h) else 0.0
+        return f"events around {x:.0f}\ntime between events: {y:.3f} ± {sd:.3f} s"
+
+    def clear_timing(self):
+        """Timing, margins and the status line's counts start afresh; the trigger server keeps playing."""
+        st = getattr(self, "served", None)
+        if st is not None:
+            self.count_base = {"late": st.get("late", 0), "missed": st["missed"], "triggers": st["triggers"]}
+            st["played"], st["refused"] = 0, 0
+        self.event_times.clear()
+        self.draw_timing()
+        if st is not None and self.server is not None:
+            self.server_tick()
+
     def draw_timing(self):
         """Each step's time, mean ± spread over groups of events, as the NMR GUI shows it."""
         rows = self.event_times
@@ -1195,7 +1337,8 @@ class MainWindow(QMainWindow):
             y = np.array([np.mean([r[key] for r in g]) for g in groups])
             sd = np.array([np.std([r[key] for r in g]) for g in groups])
             curve.setData(x, y)
-            bars.setData(x=x, y=y, height=2 * sd)
+            bars.opts["sd"] = sd  # for the mouse readout
+            set_bars(self.timing_plot, bars, x, y, sd)
         # time between events: only between consecutive events (a gap in numbers is not one interval)
         pairs = [(r["event"], r["since"]) for prev, r in zip(rows, rows[1:])
                  if r.get("since") is not None and r["event"] == prev["event"] + 1]
@@ -1205,7 +1348,8 @@ class MainWindow(QMainWindow):
             y = np.array([np.mean([v for _, v in g]) for g in sgroups])
             sd = np.array([np.std([v for _, v in g]) for g in sgroups])
             self.since_curve.setData(x, y)
-            self.since_bars.setData(x=x, y=y, height=2 * sd)
+            self.since_bars.opts["sd"] = sd
+            set_bars(self.since_plot, self.since_bars, x, y, sd)
         else:
             self.since_curve.setData([], [])
             self.since_bars.setData(x=np.array([]), y=np.array([]), height=np.array([]))
@@ -1267,6 +1411,7 @@ class MainWindow(QMainWindow):
         proc.finished.connect(self.server_finished)
         self.server, self.server_text = proc, ""
         self.served = {"triggers": 0, "missed": 0, "last": None, "run": None, "shown": None, "rf": False}
+        self.count_base = {}
         self.server_cal = load_calibration()[1]  # the server's own calibration, for showing what it plays
         self.server_btn.setText("Trigger server: ON")
         self.server_btn.setStyleSheet(SERVER_ON_STYLE)  # own colours: Windows paints a pressed button blue
@@ -1331,19 +1476,22 @@ class MainWindow(QMainWindow):
         else:
             self.rf_label.setText("RF off")
             self.rf_label.setStyleSheet(f"color: {INK_2}; font-size: 12pt; font-weight: 600;")
-        changes = st["triggers"] - st["missed"] + st.get("played", 0)
+        base = self.count_base
+        missed = st["missed"] - base.get("missed", 0)
+        late = st.get("late", 0) - base.get("late", 0)
+        changes = st["triggers"] - base.get("triggers", 0) - missed + st.get("played", 0)
         refused = st.get("refused", 0)
         if st["last"] is None and not refused:
             text = "Waiting for the first event: run LabVIEW (or start the NMR client)"
         else:  # the plots show the event, the profile and the times; here only what they do not: problems
             text = f"{changes} events played"
-            if st["missed"]:
-                text += f",  {st['missed']} missed triggers"
+            if missed:
+                text += f",  {missed} missed triggers"
             if refused:
                 text += f",  {refused} not played (last: {st['refused_why']})"
-            if st.get("late"):
-                text += f",  {st['late']} started recording before the RF was ready"
-        self.say_status(text, WARN_COLOR if st["missed"] or refused or st.get("late") else INK)
+            if late:
+                text += f",  {late} started recording before the RF was ready"
+        self.say_status(text, WARN_COLOR if missed or refused or late else INK)
         if self.show_boxes["profile"].isChecked() and st["run"] and st["run"] != st["shown"]:
             self.show_played(st["run"])
         if self.show_boxes["timing"].isChecked() and len(self.event_times) != self.timing_drawn:
