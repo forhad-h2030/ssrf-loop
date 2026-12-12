@@ -129,6 +129,8 @@ class FlowLayout(QLayout):
         r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
         x, y, row_height = r.x(), r.y(), 0
         for item in self.items:
+            if item.widget() is not None and item.widget().isHidden():
+                continue  # hidden (advanced off): takes no room
             hint = item.sizeHint()
             if x + hint.width() > r.right() and row_height > 0:  # no room left on this row
                 x, y, row_height = r.x(), y + row_height + self.spacing(), 0
@@ -375,17 +377,26 @@ class MainWindow(QMainWindow):
         for w in (self.unit, self.show_as):
             w.currentTextChanged.connect(self.show_plan)
 
-        bar = FlowLayout()
-        for unit in (labelled("profile", self.profile, self.browse), labelled("bin dwell", self.bin_us),
-                     labelled("pass", self.pass_us), labelled(self.reverse, self.keep_average),
-                     labelled("run", self.seconds), labelled("FM offset", self.offset, self.offset_from),
-                     labelled(self.hold_btn, "line at", self.measured, self.save_offset_btn),
-                     labelled("show", self.show_as, "in", self.unit), labelled(self.start_btn, self.apply_btn, self.stop_btn), labelled("events ->", self.trig_mode, self.trig_freq, "span", self.trig_span, "periods", self.trig_periods, self.trig_order,
-                              self.mode_btn),
-                     labelled("level", self.server_dbm, self.expert, self.server_btn),
-                     labelled("show", *self.show_boxes.values()),
-                     labelled(self.save_defaults_btn, self.reset_defaults_btn)):
+        self.advanced = QPushButton("Advanced ▸")
+        self.advanced.setCheckable(True)
+        self.advanced.setToolTip("show the manual controls too: play a profile file (Start, Apply, Stop, bin dwell, "
+                                 "pass, reverse), the FM offset check (Hold 0 V, Save offset), plot units, Reset")
+        bar = self.bar = FlowLayout()
+        frequent = (labelled("events ->", self.trig_mode, self.trig_freq, "span", self.trig_span, "periods",
+                             self.trig_periods, self.trig_order, self.mode_btn),
+                    labelled("level", self.server_dbm, self.expert, self.server_btn),
+                    labelled("run", self.seconds),
+                    labelled("show", *self.show_boxes.values()),
+                    labelled(self.save_defaults_btn, self.advanced))
+        self.advanced_units = (labelled("profile", self.profile, self.browse), labelled("bin dwell", self.bin_us),
+                               labelled("pass", self.pass_us), labelled(self.reverse, self.keep_average),
+                               labelled(self.start_btn, self.apply_btn, self.stop_btn),
+                               labelled("FM offset", self.offset, self.offset_from),
+                               labelled(self.hold_btn, "line at", self.measured, self.save_offset_btn),
+                               labelled("show", self.show_as, "in", self.unit), labelled(self.reset_defaults_btn))
+        for unit in frequent + self.advanced_units:
             bar.addWidget(unit)
+        self.advanced.toggled.connect(self.show_advanced)
 
         # --- status line
         self.status = QLabel("")
@@ -523,12 +534,13 @@ class MainWindow(QMainWindow):
         for key, box in self.show_boxes.items():
             (self.panels[key] if key in self.panels else self.lower).setVisible(box.isChecked())
         self.fit_grid()
+        self.show_advanced()
         self.update_plan()
 
     # --- saved defaults
     def saved_widgets(self):
         return {"profile": self.profile, "bin_us": self.bin_us, "pass_us": self.pass_us, "reverse": self.reverse,
-                "keep_average": self.keep_average, "seconds": self.seconds, "show_as": self.show_as, "unit": self.unit, "server_dbm": self.server_dbm,
+                "keep_average": self.keep_average, "advanced": self.advanced, "seconds": self.seconds, "show_as": self.show_as, "unit": self.unit, "server_dbm": self.server_dbm,
                 "trig_mode": self.trig_mode, "trig_freq": self.trig_freq, "trig_span": self.trig_span,
                 "trig_periods": self.trig_periods, "trig_order": self.trig_order,
                 **{f"show_{k}": b for k, b in self.show_boxes.items()},
@@ -540,7 +552,7 @@ class MainWindow(QMainWindow):
     def widget_value(w):
         if isinstance(w, QComboBox):
             return w.currentText()
-        if isinstance(w, QCheckBox):
+        if isinstance(w, QCheckBox) or (isinstance(w, QPushButton) and w.isCheckable()):
             return w.isChecked()
         return w.value()
 
@@ -550,7 +562,7 @@ class MainWindow(QMainWindow):
             if w.findText(str(value)) < 0:
                 w.addItem(str(value))
             w.setCurrentText(str(value))
-        elif isinstance(w, QCheckBox):
+        elif isinstance(w, QCheckBox) or (isinstance(w, QPushButton) and w.isCheckable()):
             w.setChecked(value in (True, "true", "True", 1, "1"))
         else:
             w.setValue(float(value))
@@ -671,8 +683,17 @@ class MainWindow(QMainWindow):
             self.table.setColumnWidth(c, self.table.columnWidth(c) + pad)
 
     # --- running
+    def show_advanced(self, on=None):
+        """The manual controls: shown with advanced ticked, and always while a manual run or hold is on (its Stop)."""
+        on = self.advanced.isChecked() or self.worker is not None
+        self.advanced.setText("Advanced ▾" if self.advanced.isChecked() else "Advanced ▸")
+        for unit in self.advanced_units:
+            unit.setVisible(on)
+        self.bar.invalidate()
+
     def set_running(self, running):
         """While a profile runs, its settings stay editable (Apply sends them); during a hold they are locked."""
+        self.show_advanced()
         server = self.server is not None  # the trigger server drives the MXG: nothing here may
         self.start_btn.setEnabled(not running and not server and self.drive is not None)
         self.hold_btn.setEnabled(not running and not server)
