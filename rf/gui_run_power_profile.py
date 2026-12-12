@@ -183,6 +183,13 @@ def style_plot(plot, bottom, left):
 MARGIN_COLOR = "#7b3fa0"  # the margin plot: not one of the step colours, it is not a step
 
 
+def plot_key(colour, text):
+    """One line above a plot saying what it shows, with the curve's colour (never over the data)."""
+    label = QLabel(f'<span style="color:{colour}; font-size:14pt;">&#9679;</span> {text}')
+    label.setWordWrap(True)
+    return label
+
+
 def anchor(plot):
     """An invisible point that only keeps its value inside the plot's automatic range (a range set by hand stays)."""
     item = plot.plot([], [], pen=None, symbol="o", symbolSize=1, symbolPen=None, symbolBrush=None)
@@ -571,6 +578,7 @@ class MainWindow(QMainWindow):
                                                 symbolBrush="#555555", symbolPen=None)
         self.since_bars = pg.ErrorBarItem(pen=pg.mkPen("#555555", width=1), beam=0)
         self.since_plot.addItem(self.since_bars)
+        tl.addWidget(plot_key("#555555", "time between events (s): how often the NMR sends a sweep"))
         tl.addWidget(self.since_plot, 2)
         self.margin_plot = pg.PlotWidget()  # its own plot: the margin already contains the steps above
         style_plot(self.margin_plot, "event number", "margin ms")
@@ -583,6 +591,8 @@ class MainWindow(QMainWindow):
                                                   symbolBrush=MARGIN_COLOR, symbolPen=None)
         self.margin_bars = pg.ErrorBarItem(pen=pg.mkPen(MARGIN_COLOR, width=1), beam=0)
         self.margin_plot.addItem(self.margin_bars)
+        tl.addWidget(plot_key(MARGIN_COLOR, "margin (ms): how early the RF was ready before the next sweep began "
+                                            "measuring; below 0 the sweep began on the old profile"))
         tl.addWidget(self.margin_plot, 3)
         for pl in (self.timing_plot, self.since_plot):  # the three share x: its name only once, under the last
             pl.setLabel("bottom", "")

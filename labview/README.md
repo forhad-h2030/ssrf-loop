@@ -1,41 +1,28 @@
 # LabVIEW trigger
 
-`SendRFTrigger.vi` sends one line over TCP each time the NMR program has saved an event:
-`TRIG,` followed by the event's numbers (SaveData.vi's array, the same one written to the NMR data file, as
-`Array To Spreadsheet String`, `%.4f`, comma separated). The RF computer reads the event from this line, never from
-the file. The array lacks the file's first 2 header numbers; the server fills them with nan.
+Each saved NMR sweep sends one line to the RF computer, which plays a new power profile for it. LabVIEW only
+sends; everything else happens in the RF scripts.
 
-- **Inside:** TCP Open Connection (address, port, timeout 50 ms) → TCP Write (`TRIG,<numbers>` + end of line) →
-  TCP Close Connection → Clear Errors. All of it sits in the True case of a case structure.
-- **Case selector:** a global read node of the **RF-Soft-Trigger** switch on the NMR control panel (Global 2.vi),
-  so the trigger can be switched off without stopping anything.
-- **Where:** in SaveData.vi, after the last Write To Spreadsheet File. Its `new file path` output is wired to the
-  VI's `file path in`, so the line is sent only once the event is in the file.
-- **Address and port:** the RF computer's address and the Trigger server's port (the RF GUI shows it in Messages
-  when the server starts). For the older path (profile made on the NMR computer by
-  `nmr/nmr_send_power_profile.py --on-event`): this computer, and that script's port.
+![The two VIs of the RF trigger](../diagram/labview_vis.svg)
 
-## Margin: was the RF ready before the next acquisition?
+1. **NMRFMswitch.vi** reads **High Resolution Relative Seconds** just before the data-taking loop (`t_start`) and
+   writes it to the global **Sweep start** (Global 2.vi).
+2. **SendRFTrigger.vi**, called by SaveData.vi once the sweep is in the data file, sends one line:
 
-Optional, adds no delay. Two times from **High Resolution Relative Seconds** (seconds, µs resolution) go at the end
-of the line, after a semicolon:
+       TRIG,<event numbers>(end of line);<t_start>,<t_send>
 
-    TRIG,<event numbers>(end of line);<t_start>,<t_send>
+   It runs only with the **RF-Soft-Trigger** global on, and only when the sweep is saved. Address and port: the RF
+   computer, and the port the RF GUI shows in Messages when its Trigger server starts.
 
-- `t_start`, in NMRFMswitch.vi: inside the # of Sweeps loop, read it just before the frequency-step loop ("Set D/A
-  converters, collect data, step frequency upwards") and wire it into that loop's border, so it is read before the
-  first ADC read (Netburner_cntlTCP.vi). Write it to a new global **Sweep start (s)** (DBL, in Global 2.vi).
-  SaveData.vi is not changed.
-- `t_send`, in SendRFTrigger.vi: High Resolution Relative Seconds. Format Into String `;%.6f,%.6f` with the
-  global's value (t_start) and t_send, and wire it as a third input of the existing Concatenate Strings (after
-  `TRIG,` and the numbers). Nothing else changes: the end of line that Array To Spreadsheet String puts after the
-  numbers may stay, and no end of line is needed after the times.
+## Where the line goes in the RF scripts
 
-The RF server matches the two clocks from `t_send` and the arrival times (to about 0.3 ms), then reports for each
-event the **margin**: from the previous profile being wholly at the card's output (card write, plus the samples
-queued in the card, plus one pass) to this event's acquisition start. Negative means the acquisition began on the
-old profile. It shows in the RF GUI's timing panel, in amber on its status line, and as `margin_ms=` in the
-server's messages. Lines without the semicolon part play as before.
+| step | code |
+|---|---|
+| accept the connection (lab network only, `lab_settings.py`) | `rf/tcp_run_power_profile.py`: `serve()` |
+| read the line, also when the times come after the line end | `connection()` |
+| parse the event, make the 20-bin profile (AI model or the mode chosen) | `ProfileServer.event_trigger()` → `event_from_numbers()`, `make_profile()` (`model/power_model.py`, `profile_modes.py`) |
+| FM/AM waveforms to the NI card, RF on the MXG | `prepare()`, `put_on()` → `rf/mxg_driver.py` |
+| match the clocks with `t_send`, work out the margin | `event_stamps()`, `margin()` |
+| results to the RF GUI (UDP): profile, timing, margin | `rf/gui_run_power_profile.py`: `read_results()` |
 
-An unreachable address costs at most the 50 ms timeout per event; errors are cleared, so the NMR program is not
-affected.
+Without the `;<t_start>,<t_send>` part the events still play; only the margin is missing.
