@@ -11,8 +11,9 @@ the file. The array lacks the file's first 2 header numbers; the server fills th
   so the trigger can be switched off without stopping anything.
 - **Where:** in SaveData.vi, after the last Write To Spreadsheet File. Its `new file path` output is wired to the
   VI's `file path in`, so the line is sent only once the event is in the file.
-- **Address and port:** the RF computer, port `11111` (the Trigger server started by the RF GUI). For the older
-  path (profile made on the NMR computer by `nmr/nmr_send_power_profile.py --on-event`): `127.0.0.1`, port `11112`.
+- **Address and port:** the RF computer's address and the Trigger server's port (the RF GUI shows it in Messages
+  when the server starts). For the older path (profile made on the NMR computer by
+  `nmr/nmr_send_power_profile.py --on-event`): this computer, and that script's port.
 
 ## Margin: was the RF ready before the next acquisition?
 

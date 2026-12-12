@@ -62,8 +62,8 @@ model puts more power where the NMR signal is lower; one prediction takes about 
    - **run** turns the RF off when no new event has come for that long (each event starts it again); **until
      Stop** keeps the last profile on.
    - Press **Trigger server**.
-2. **LabVIEW (NMR computer):** SendRFTrigger.vi sends `TRIG,<event numbers>` to the RF computer's address, port
-   `11111`. RF-Soft-Trigger on. No script runs on the NMR computer.
+2. **LabVIEW (NMR computer):** RF-Soft-Trigger on and **Save** on (see "The RF trigger" below). No script runs on
+   the NMR computer.
 
 Stop: press **Trigger server** again (RF off).
 
@@ -73,8 +73,28 @@ The window shows four panels, each with its own **show** box:
 |---|---|
 | profile | the profile played for the last event, and how it was made |
 | NMR event | the event's signal against frequency (hover for values), when it completed, its event to RF time |
-| timing | each step's time per event, and the time between events, as mean ± spread over N events |
+| timing | each step's time per event, the time between events and the margin, as mean ± spread over N events (**Clear** starts them afresh) |
 | tinySA | the spectrum: centre, span, points, RBW, average, instant / max hold / min hold, save CSV |
+
+## The RF trigger
+
+![How a sweep triggers the RF](diagram/rf_trigger.svg)
+
+Every sweep the NMR program saves sends one line to the RF computer, and the RF plays a new profile for it:
+
+- **Before measuring,** NMRFMswitch.vi reads the time (`t_start`) and keeps it in the global **Sweep start**.
+- **After saving,** SaveData.vi calls **SendRFTrigger.vi**, which sends `TRIG,` + the sweep's numbers, then
+  `;t_start,t_send` (`t_send` read just before sending). It runs only with **RF-Soft-Trigger** on and only when the
+  sweep is saved (**Save** on). The NMR program does not wait: the next sweep starts right away.
+- **The RF computer** reads the line, makes the profile (AI-inferred or the mode chosen), synthesizes the FM/AM
+  waveforms and writes them to the NI card, about 6 ms in all. The steps' times show in the RF GUI's Timing panel.
+- **Margin:** with `t_send` the server matches the two computers' clocks, then reports how long before the next
+  sweep began measuring the RF was ready (card write, plus the samples queued in the card, plus one pass). Below
+  0 the start of that sweep was measured on the old profile. It is the bottom plot of the Timing panel.
+
+SendRFTrigger.vi needs the RF computer's address and the trigger port; the RF GUI shows the port in **Messages**
+when the server starts ("waiting on port ..."). The server answers only computers on the lab network
+(`lab_settings.py`, not in git). LabVIEW details: [labview/README.md](labview/README.md).
 
 ## Safety
 

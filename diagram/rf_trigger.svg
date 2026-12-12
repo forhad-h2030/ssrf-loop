@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="470" viewBox="0 0 1080 470">
+<defs><filter id="shadow" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="1.8" flood-color="#1f2933" flood-opacity="0.12"/></filter>
+<marker id="m7b8494" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7b8494"/></marker>
+<marker id="m56B4E9" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#56B4E9"/></marker>
+<marker id="mCC79A7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#CC79A7"/></marker>
+<marker id="mE69F00" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#E69F00"/></marker>
+<marker id="mD55E00" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#D55E00"/></marker>
+<marker id="m0072B2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0072B2"/></marker>
+<marker id="m009E73" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#009E73"/></marker>
+<marker id="m7b3fa0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7b3fa0"/></marker>
+</defs>
+<rect width="1080" height="470" rx="16" fill="white"/>
+<rect x="20" y="20" width="1040" height="170" rx="16" fill="#eef3fb" stroke="#c9d7ee"/>
+<text x="42" y="46" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#41689f" text-anchor="start">NMR COMPUTER: LabVIEW, every sweep</text>
+<rect x="20" y="218" width="1040" height="232" rx="16" fill="#eef7f1" stroke="#c6e2cf"/>
+<text x="1038" y="244" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#3a7d52" text-anchor="end">RF COMPUTER: Trigger server (started from the RF GUI)</text>
+<rect x="45" y="88" width="200" height="70" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="145.0" y="120.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">time stamp</text>
+<text x="145.0" y="138.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">t_start, just before measuring</text>
+<rect x="285" y="88" width="210" height="70" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="390.0" y="120.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">measure the sweep</text>
+<text x="390.0" y="138.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">the ADC reads every step</text>
+<rect x="535" y="88" width="190" height="70" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="630.0" y="120.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">SaveData.vi</text>
+<text x="630.0" y="138.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">saves the sweep (Save on)</text>
+<rect x="765" y="88" width="270" height="70" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="900.0" y="120.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">SendRFTrigger.vi</text>
+<text x="900.0" y="138.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">TRIG,numbers ; t_start, t_send</text>
+<path d="M 245 123 L 283 123" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<path d="M 495 123 L 533 123" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<path d="M 725 123 L 763 123" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<path d="M 900 88 L 900 66 L 145 66 L 145 86" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#m7b8494)"/>
+<text x="520" y="60" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle" stroke="white" stroke-width="5" stroke-linejoin="round" paint-order="stroke">next sweep starts right away (no wait for the RF)</text>
+<path d="M 900 158 L 900 204 L 130 204 L 130 278" fill="none" stroke="#1f2933" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#m1f2933)"/>
+<text x="515" y="199" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2933" text-anchor="middle" stroke="white" stroke-width="5" stroke-linejoin="round" paint-order="stroke">one line per sweep over the lab network (RF-Soft-Trigger on)</text>
+<rect x="45" y="280" width="170" height="62" rx="11" fill="white" stroke="#56B4E9" stroke-width="2.2" filter="url(#shadow)"/>
+<text x="130.0" y="316.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#56B4E9" text-anchor="middle">read event</text>
+<rect x="255" y="280" width="200" height="62" rx="11" fill="white" stroke="#CC79A7" stroke-width="2.2" filter="url(#shadow)"/>
+<text x="355.0" y="308.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#CC79A7" text-anchor="middle">make profile</text>
+<text x="355.0" y="326.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">AI-inferred, or the mode chosen</text>
+<rect x="495" y="280" width="170" height="62" rx="11" fill="white" stroke="#D55E00" stroke-width="2.2" filter="url(#shadow)"/>
+<text x="580.0" y="316.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#D55E00" text-anchor="middle">FM/AM synthesis</text>
+<rect x="695" y="280" width="160" height="62" rx="11" fill="white" stroke="#0072B2" stroke-width="2.2" filter="url(#shadow)"/>
+<text x="775.0" y="308.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#0072B2" text-anchor="middle">card write</text>
+<text x="775.0" y="326.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">NI card</text>
+<rect x="895" y="280" width="140" height="62" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="965.0" y="308.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">MXG</text>
+<text x="965.0" y="326.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">RF out</text>
+<path d="M 215 311 L 253 311" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<path d="M 455 311 L 493 311" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<path d="M 665 311 L 693 311" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<path d="M 855 311 L 893 311" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+<text x="470" y="268" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle" stroke="white" stroke-width="5" stroke-linejoin="round" paint-order="stroke">event to RF: about 6 ms</text>
+<path d="M 775 342 L 775 365 L 600 365 L 600 378" fill="none" stroke="#7b3fa0" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b3fa0)"/>
+<rect x="45" y="380" width="640" height="58" rx="11" fill="white" stroke="#7b3fa0" stroke-width="2.2" filter="url(#shadow)"/>
+<text x="365.0" y="406.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#7b3fa0" text-anchor="middle">margin = t_start of the next sweep − RF ready</text>
+<text x="365.0" y="424.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">RF ready: card write + samples queued in the card + one pass; clocks matched with t_send</text>
+<rect x="725" y="380" width="310" height="58" rx="11" fill="white" stroke="#c3cad5" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="880.0" y="406.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">RF GUI: Timing panel</text>
+<text x="880.0" y="424.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#5b6470" text-anchor="middle">steps, time between events, margin</text>
+<path d="M 685 409 L 723 409" fill="none" stroke="#7b8494" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7b8494)"/>
+</svg>
