@@ -74,7 +74,7 @@ MODEL_FILE = Path(__file__).resolve().parent.parent / "model" / "power_model.pth
 SERVER_DBM = 1.0  # the trigger server's level by default: the MXG sits there and no bin goes above it
 PLAYED_LINE = re.compile(r"^(\S+) TRIG from \S+: PLAYED event (\S+): .*?run (\S+?),.*?"
                          r"(RF switched on|updated in place|reloaded), RF on it ([\d.]+) ms")
-TIMING_STEPS = [("read", "read event", "#56B4E9"), ("make", "make profile (AI-inferred or mode)", "#CC79A7"),
+TIMING_STEPS = [("read", "read event", "#56B4E9"), ("make", "make profile", "#CC79A7"),
                 ("build", "FM/AM synthesis", "#D55E00"), ("rf", "card write", "#0072B2"),
                 ("total", "event to RF", "#222222")]  # the NMR GUI's colours
 PLAY_LINE = re.compile(r"^answer: OK playing .*?run (\S+?),.*?(RF switched on|updated in place|reloaded), "
@@ -492,12 +492,15 @@ class MainWindow(QMainWindow):
         self.advanced.setCheckable(True)
         self.advanced.setToolTip("show the manual controls too: play a profile file (Start, Apply, Stop, bin dwell, "
                                  "pass, reverse), the FM offset check (Hold 0 V, Save offset), plot units, Reset")
+        self.clear_btn = QPushButton("Clear")
+        self.clear_btn.setToolTip("Clear the timing plots (steps, time between events, margin) and start them afresh (the trigger server keeps playing)")
+        self.clear_btn.clicked.connect(self.clear_timing)
         bar = self.bar = FlowLayout()
         frequent = (labelled("events ->", self.trig_mode, self.trig_freq, "span", self.trig_span, "periods",
                              self.trig_periods, self.trig_order, self.mode_btn),
                     labelled("level", self.server_dbm, self.expert, self.server_btn),
                     labelled("run", self.seconds),
-                    labelled("show", *self.show_boxes.values()),
+                    labelled("show", *self.show_boxes.values(), self.clear_btn),
                     labelled(self.save_defaults_btn, self.advanced))
         self.advanced_units = (labelled("profile", self.profile, self.browse), labelled("bin dwell", self.bin_us),
                                labelled("pass", self.pass_us), labelled(self.reverse, self.keep_average),
@@ -542,16 +545,13 @@ class MainWindow(QMainWindow):
         self.group.valueChanged.connect(lambda _: self.draw_timing())
         self.timing_note = QLabel("")
         self.timing_note.setStyleSheet(f"color: {INK_2};")
-        self.clear_btn = QPushButton("Clear")
-        self.clear_btn.setToolTip("Start the timing, the margins and the counts on the status line afresh "
-                                  "(the trigger server keeps playing)")
-        self.clear_btn.clicked.connect(self.clear_timing)
-        tl.addWidget(labelled("each marker: mean ± spread of", self.group, "events", self.clear_btn, self.timing_note))
+        row = labelled("each marker: mean ± spread of", self.group, "events")
+        row.layout().addStretch(1)  # no numbers here: the plots and the mouse readout give them
+        tl.addWidget(row)
         self.timing_plot = pg.PlotWidget()
         style_plot(self.timing_plot, "event number", "ms")
-        key_line = QLabel("   ".join(f'<span style="color:{c}; font-size:14pt;">&#9679;</span> {n}'
-                                       for _, n, c in TIMING_STEPS))  # the legend, above the plot: never over the data
-        tl.addWidget(key_line)
+        self.key_line = QLabel("")  # the legend, above the plot: never over the data (timing_legend)
+        tl.addWidget(self.key_line)
         self.timing_curves = {}
         for key, name, colour in TIMING_STEPS:
             curve = self.timing_plot.plot(pen=pg.mkPen(colour, width=2.5 if key == "total" else 1.5), symbol="o",
@@ -560,6 +560,8 @@ class MainWindow(QMainWindow):
             self.timing_plot.addItem(bars)
             self.timing_curves[key] = (curve, bars)
         tl.addWidget(self.timing_plot, 3)
+        self.timing_legend()
+        self.trig_mode.currentTextChanged.connect(self.timing_legend)
         self.since_plot = pg.PlotWidget()
         style_plot(self.since_plot, "event number", "s")
         self.since_plot.setMinimumHeight(95)
@@ -1329,6 +1331,17 @@ class MainWindow(QMainWindow):
         sd = h[i] if h is not None and i < len(h) else 0.0
         return f"events around {x:.0f}\ntime between events: {y:.3f} ± {sd:.3f} s"
 
+    def step_name(self, key, name):
+        """The make step is named after the mode that makes the profiles: "AI-inferred profile", "random profile"..."""
+        return f"{self.trig_mode.currentText()} profile" if key == "make" else name
+
+    def timing_legend(self, *_):
+        self.key_line.setText("   ".join(f'<span style="color:{c}; font-size:14pt;">&#9679;</span> {self.step_name(k, n)}'
+                                           for k, n, c in TIMING_STEPS))
+        for key, name, _ in TIMING_STEPS:
+            if key in getattr(self, "timing_curves", {}):
+                self.timing_curves[key][0].opts["name"] = self.step_name(key, name)  # the mouse readout's name
+
     def margin_label(self, item, i, x, y):
         if item is not self.margin_curve:
             return None
@@ -1517,20 +1530,17 @@ class MainWindow(QMainWindow):
             self.rf_label.setStyleSheet(f"color: {INK_2}; font-size: 12pt; font-weight: 600;")
         base = self.count_base
         missed = st["missed"] - base.get("missed", 0)
-        late = st.get("late", 0) - base.get("late", 0)
-        changes = st["triggers"] - base.get("triggers", 0) - missed + st.get("played", 0)
         refused = st.get("refused", 0)
         if st["last"] is None and not refused:
             text = "Waiting for the first event: run LabVIEW (or start the NMR client)"
-        else:  # the plots show the event, the profile and the times; here only what they do not: problems
-            text = f"{changes} events played"
+        else:  # the plots show the events, the profile, the times and the margin; here only problems
+            problems = []
             if missed:
-                text += f",  {missed} missed triggers"
+                problems.append(f"{missed} missed triggers")
             if refused:
-                text += f",  {refused} not played (last: {st['refused_why']})"
-            if late:
-                text += f",  {late} started recording before the RF was ready"
-        self.say_status(text, WARN_COLOR if missed or refused or late else INK)
+                problems.append(f"{refused} not played (last: {st['refused_why']})")
+            text = ",  ".join(problems)
+        self.say_status(text, WARN_COLOR if missed or refused else INK)
         if self.show_boxes["profile"].isChecked() and st["run"] and st["run"] != st["shown"]:
             self.show_played(st["run"])
         if self.show_boxes["timing"].isChecked() and len(self.event_times) != self.timing_drawn:
