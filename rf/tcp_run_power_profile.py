@@ -437,7 +437,13 @@ class ProfileServer:
             t_start, t_send = (float(v) for v in stamps.split(","))
         except ValueError:
             return None
-        self.clock_diffs.append(t_arrived - t_send)  # = clock difference + network time; the smallest is the closest
+        diff = t_arrived - t_send  # = clock difference + network time; the smallest is the closest
+        jump = diff - min(self.clock_diffs) if self.clock_diffs else 0.0
+        if abs(jump) > 10.0:  # LabVIEW restarted: its clock starts anew
+            self.clock_diffs.clear()
+            self.say(f"{time.strftime('%H:%M:%S')} LabVIEW's clock jumped by {-jump:+.0f} s"
+                     " (restarted?): matching the clocks again over the next 5 events")
+        self.clock_diffs.append(diff)
         if len(self.clock_diffs) < 5 or ready_at is None:
             return None
         return (t_start + min(self.clock_diffs) - ready_at) * 1e3
