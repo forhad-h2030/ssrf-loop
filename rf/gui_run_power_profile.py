@@ -41,6 +41,9 @@ from tcp_run_power_profile import EXPERT_MAX_DBM, RECEIVED_DIR, SAFE_MAX_DBM, Re
 
 DRIVE_COLOR, LINE_COLOR = "#d04040", "#2a78d6"
 SURFACE, INK, INK_2 = "#fcfcfb", "#0b0b0b", "#52514e"
+PROFILE_BLUE, MEASURE_PURPLE = "#2563eb", "#7138e8"
+COMMAND_SLATE = "#475569"
+PLOT_SURFACE = "#f8fafc"
 AXIS_LABEL, TICK_PT = "15pt", 14
 ON_COLOR, WARN_COLOR = "#1a8f5a", "#9a6700"
 SERVER_OFF_STYLE = ("QPushButton { font-size: 13pt; font-weight: 700; padding: 7px 18px; border: 1px solid #9a9a96;"
@@ -316,6 +319,23 @@ def bin_steps(freq_mhz, values):
             ys.append(np.nan)
         xs += [f[i] - half, f[i] + half]
         ys += [y[i], y[i]]
+    return np.array(xs), np.array(ys)
+
+
+def display_steps(freq_mhz, values):
+    """Draw bin levels without artificial drops to zero between bins."""
+    order = np.argsort(freq_mhz)
+    f, y = np.asarray(freq_mhz)[order], np.asarray(values)[order]
+    gaps = np.diff(f)
+    positive = gaps[gaps > 1e-9]
+    half = min(positive.min() / 2, 0.00135) if len(positive) else 0.001
+    xs, ys = [], []
+    for i, (freq, value) in enumerate(zip(f, y)):
+        if i and freq - f[i - 1] > 2 * half + 1e-9:
+            xs.append(np.nan)
+            ys.append(np.nan)
+        xs.extend((freq - half, freq + half))
+        ys.extend((value, value))
     return np.array(xs), np.array(ys)
 
 
@@ -617,8 +637,26 @@ class MainWindow(QMainWindow):
         # --- plot, table, messages
         self.plot = pg.PlotWidget()
         style_plot(self.plot, "frequency (MHz)", "power (mW)")
-        self.curve = self.plot.plot(pen=pg.mkPen(DRIVE_COLOR, width=2), connect="finite")
+        self.plot.setBackground(PLOT_SURFACE)
+        self.plot.showGrid(x=True, y=True, alpha=0.09)
+        self.curve = self.plot.plot(pen=pg.mkPen(PROFILE_BLUE, width=2.5), connect="finite")
         self.zero = anchor(self.plot)
+        self.profile_info = QLabel("")
+        self.profile_info.setStyleSheet(f"color: {INK_2}; font-size: 11pt;")
+        self.profile_unit = QComboBox()
+        self.profile_unit.addItems(["mW", "dBm"])
+        self.profile_unit.setCurrentText(self.unit.currentText())
+        self.profile_unit.currentTextChanged.connect(self.unit.setCurrentText)
+        self.unit.currentTextChanged.connect(self.profile_unit.setCurrentText)
+        profile_header = QHBoxLayout()
+        profile_header.addWidget(self.profile_info, 1)
+        profile_header.addWidget(self.profile_unit)
+        self.profile_widget = QWidget()
+        profile_layout = QVBoxLayout(self.profile_widget)
+        profile_layout.setContentsMargins(0, 0, 0, 0)
+        profile_layout.setSpacing(4)
+        profile_layout.addLayout(profile_header)
+        profile_layout.addWidget(self.plot, 1)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["MHz", "level dBm", "weight", "µs", "FM V", "AM V", "over a pass dBm"])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -720,13 +758,18 @@ class MainWindow(QMainWindow):
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(6)
-        for key, title, widget, row, col in (("profile", "Profile sent (calculated)", self.plot, 0, 0),
+        for key, title, widget, row, col in (("profile", "Power profile", self.profile_widget, 0, 0),
                                              ("event", "NMR event", self.event_box, 0, 1),
                                              ("timing", "Timing", timing, 1, 0),
                                              ("tinysa", "tinySA", self.sa_widget, 1, 1),
-                                             ("scope", "Scope: applied and measured RF", self.sc_widget, 2, 0)):
+                                             ("scope", "RF monitor", self.sc_widget, 2, 0)):
             box = QGroupBox(title)
-            box.setStyleSheet("QGroupBox { font-weight: 600; }")
+            if key in ("profile", "scope"):
+                box.setStyleSheet("QGroupBox { font-weight: 600; border: 1px solid #cbd5e1; "
+                                  "border-radius: 8px; margin-top: 12px; padding-top: 8px; } "
+                                  "QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }")
+            else:
+                box.setStyleSheet("QGroupBox { font-weight: 600; }")
             inner = QVBoxLayout(box)
             inner.setContentsMargins(4, 4, 4, 4)
             inner.addWidget(widget)
@@ -905,6 +948,7 @@ class MainWindow(QMainWindow):
                                           self.calibration())
         except (DriveError, ValueError, OSError) as e:
             self.drive = None
+            self.profile_info.setText("")
             self.say_status(str(e), WARN_COLOR)
             self.summary.setText("")
             self.curve.setData([], [])
@@ -925,11 +969,13 @@ class MainWindow(QMainWindow):
     def show_plan(self, *_):
         d = self.drive
         if d is None:
+            self.profile_info.setText("")
             return
+        self.profile_info.setText(f"{len(d.freq_mhz)} bins  ·  {d.pass_us / 1e3:.3f} ms/pass  ·  CW {d.cw_dbm:.2f} dBm")
         dbm = d.power_over_pass_dbm if self.show_as.currentText() == "power over a pass" else d.power_dbm
         in_mw = self.unit.currentText() == "mW"
         y = 10 ** (dbm / 10) if in_mw else dbm
-        xs, ys = bin_steps(d.freq_mhz, y)
+        xs, ys = display_steps(d.freq_mhz, y)
         self.curve.setData(xs, ys)
         tx, ty = bin_steps(d.freq_mhz, d.bin_us_each)
         self.time_curve.setData(tx, ty)
@@ -1310,18 +1356,37 @@ class MainWindow(QMainWindow):
             w.setWordWrap(True)
         self.sc_plot = pg.PlotWidget()
         style_plot(self.sc_plot, "frequency (MHz)", "RF level (dBm)")
+        self.sc_plot.setBackground(PLOT_SURFACE)
+        self.sc_plot.showGrid(x=True, y=True, alpha=0.35)
+        for axis in ("bottom", "left"):
+            self.sc_plot.getAxis(axis).setTickPen(pg.mkPen("#64748b", width=1, style=Qt.PenStyle.DotLine))
         self.sc_plot.setMinimumHeight(190)
-        self.sc_applied = self.sc_plot.plot(pen=pg.mkPen(DRIVE_COLOR, width=2), connect="finite")
+        self.sc_applied = self.sc_plot.plot(pen=pg.mkPen(COMMAND_SLATE, width=2, style=Qt.PenStyle.DashLine),
+                                            connect="finite")
         self.sc_applied.setZValue(5)
-        self.sc_line = self.sc_plot.plot(pen=pg.mkPen(LINE_COLOR, width=1.5))
-        self.sc_dots = self.sc_plot.plot([], [], pen=None, symbol="o", symbolSize=8, symbolBrush=LINE_COLOR,
-                                         symbolPen=pg.mkPen(SURFACE, width=1))
+        self.sc_line = self.sc_plot.plot(pen=pg.mkPen(MEASURE_PURPLE, width=1.8))
+        self.sc_line.setZValue(6)
+        self.sc_dots = self.sc_plot.plot([], [], pen=None, symbol="o", symbolSize=7, symbolBrush=MEASURE_PURPLE,
+                                         symbolPen=pg.mkPen(PLOT_SURFACE, width=1))
+        self.sc_dots.setZValue(6)
         self.sc_widget = QWidget()
         lay = QVBoxLayout(self.sc_widget)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(labelled("address", self.sc_address, "against", self.sc_against, "in", self.sc_unit))
-        lay.addWidget(QLabel(f'<span style="color:{DRIVE_COLOR}">&#9644;</span> applied (sent to the generator) &nbsp; '
-                             f'<span style="color:{LINE_COLOR}">&#9679;</span> measured (scope)'))
+        self.sc_settings = QPushButton("Settings ▸")
+        self.sc_settings.setCheckable(True)
+        self.sc_address_row = labelled("VISA address", self.sc_address)
+        self.sc_address_row.hide()
+        self.sc_settings.toggled.connect(self.sc_address_row.setVisible)
+        self.sc_settings.toggled.connect(lambda on: self.sc_settings.setText("Settings ▾" if on else "Settings ▸"))
+        header = QHBoxLayout()
+        header.addWidget(self.sc_against)
+        header.addWidget(self.sc_unit)
+        header.addStretch(1)
+        header.addWidget(self.sc_settings)
+        lay.addLayout(header)
+        lay.addWidget(self.sc_address_row)
+        lay.addWidget(QLabel(f'<span style="color:{COMMAND_SLATE}">&#9548;</span> Commanded &nbsp; '
+                             f'<span style="color:{MEASURE_PURPLE}">&#9679;</span> Measured'))
         lay.addWidget(self.sc_info)
         lay.addWidget(self.sc_status)
         lay.addWidget(self.sc_plot, 1)
@@ -1332,6 +1397,7 @@ class MainWindow(QMainWindow):
     def scope_say(self, text, color=INK_2):
         self.sc_status.setText(text)
         self.sc_status.setStyleSheet(f"color: {color};")
+        self.sc_status.setVisible(bool(text))
 
     def start_scope(self):
         """Runs while the panel is shown and a server is on."""
@@ -1344,7 +1410,8 @@ class MainWindow(QMainWindow):
             self.scope_say("needs the dwell set here: untick client's DWEL", WARN_COLOR)
             return
         if not self.sc_address.text().strip():
-            self.scope_say("enter the scope's address above, then press Enter", WARN_COLOR)
+            self.sc_settings.setChecked(True)
+            self.scope_say("Enter the VISA address in Settings, then press Enter.", WARN_COLOR)
             return
         proc = QProcess(self)
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -1437,13 +1504,13 @@ class MainWindow(QMainWindow):
             self.sc_plot.setLabel("bottom", "time from the pass start (µs)", **{"font-size": AXIS_LABEL})
         else:
             order = np.argsort(f)
-            self.sc_applied.setData(*bin_steps(f[order], y(p[order])))
+            self.sc_applied.setData(*display_steps(f[order], y(p[order])))
             self.sc_line.setData([], [])
             self.sc_dots.setData(gf[ok], y(gp[ok] - common))
             self.sc_plot.setLabel("bottom", "frequency (MHz)", **{"font-size": AXIS_LABEL})
         self.sc_plot.setLabel("left", f"RF level ({'mW' if mw else 'dBm'})", **{"font-size": AXIS_LABEL})
         khz, db = np.abs(gf - f)[ok] * 1e3, np.abs(gp - p - common)[ok]
-        self.sc_info.setText(f"pass {self.sc_count}")
+        self.sc_info.setText(f"Pass {self.sc_count}  ·  Measured shift {-common:+.2f} dB")
         self.sc_info.setToolTip(f"{d['run']}: frequency within {khz.max():.1f} kHz, level within {db.max():.2f} dB\n"
                                 f"measured shifted {-common:+.2f} dB (same for all bins)\nshown {d['seconds']:.2f} s after "
                                 + ("it was recorded" if d["repeat"] else "the profile arrived"))
