@@ -1,0 +1,14 @@
+# lab data and run logs (each computer keeps its own, including today's FM offset)
+data/
+# notes, slides and plots
+docs/
+# this lab's addresses (see lab_settings_example.py)
+lab_settings.py
+__pycache__/
+*.pyc
+*.part
+.DS_Store
+# trained models: copied to the lab computers by hand
+*.pth
+# model files copied from the lab for a look (not for the public repo)
+model/incoming/
